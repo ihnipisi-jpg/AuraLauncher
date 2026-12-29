@@ -13,31 +13,33 @@
 
 <br/>
 
-[![Download Latest Release](https://img.shields.io/badge/%E2%AC%87_Download_Installer_(v0.9.4)-6366f1?style=for-the-badge)](https://github.com/ihnipisi-jpg/AuraLauncher/releases/latest)
-
-<br/>
-
-![AURA Launcher Demo](aura-trailer.gif)
+<img width="800" alt="AURA Launcher Demo" src="https://raw.githubusercontent.com/ihnipisi-jpg/AuraLauncher/main/aura-trailer.gif" />
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> **Public Beta (`v0.9.4`)** — adds a beginner-friendly **Custom PC Modes Editor** (create, edit, and delete your own modes with one-click process presets, a running-apps picker, a launcher-apps picker, custom colors/icons, and Windows power plans), **one-click copying of recognized original text & translations** in both Screen (`Alt+Shift+T`) and Live (`Alt+T`) translators, and **smart multi-language Windows OCR** (clean RU / EN / mixed text recognition). Includes the custom **AURA Glass Installer** (`AuraLauncher_Setup_0.9.4.exe`).
+> **What's New in `v0.9.4 Beta`** — added a beginner-friendly **Custom PC Modes Editor** (create, edit, and delete your own modes with one-click process presets, a running-apps picker, a launcher-apps picker, custom colors/icons, and Windows power plans), **one-click copying of recognized original text & translations** in both Screen (`Alt+Shift+T`) and Live (`Alt+T`) translators, and **smart multi-language Windows OCR** that cleanly recognizes Russian, English, and mixed RU/EN text without garbled Latin characters. Includes the updated **`AuraLauncher_Setup_0.9.4.exe`** installer (preserves your existing `data/` folder on upgrade).
 
 ---
 
 ### 🚀 Key Features
 
+- **🎮 Custom PC Modes Editor (NEW in v0.9.4)** — Open **PC Modes** from the tray menu, the `⚙` button in the corner modes popup, or **⚙ Settings → PC Modes…** to build your own one-click profiles:
+  - **Add, edit, and delete modes** with custom names, 8 accent colors, 8 icons, and a safe 2-click reset to defaults.
+  - **Apps to close:** one-click presets (*Browsers*, *Messengers*, *Torrents*), a **Pick running apps** dialog, manual process input, or `.exe` file browser — closes windows gently first (so browsers save tabs) and protects critical Windows system processes automatically.
+  - **Apps to launch:** pick apps and games straight from your **AURA Launcher library** or browse any `.exe` / `.lnk` / `.url` (automatically skips apps that are already running).
+  - **Power plans:** *Unchanged*, *Balanced*, *High Performance*, or *Ultimate Performance* (auto-unlocked).
+- **🌐 Screen / Photo Translator + Text Copy (UPDATED in v0.9.4)** — Freeze the screen (`Alt+Shift+T`), drag any area, recognize text locally via **smart multi-language Windows OCR** (RU / EN / mixed), and translate into **any of the 133 Google Translate languages** with:
+  - **One-click `📋 Text` button (`Ctrl+Shift+C`)** to copy the recognized original text directly from images, videos, or games, plus **Copy (`Ctrl+C`)** for the translation.
+  - Reply translator, translation history drawer, and instant language switching.
+- **🎯 Auto Live Subtitle / Chat Translator (UPDATED in v0.9.4)** — Select a subtitle or chat zone once (`Alt+T`); AURA automatically detects any source language and translates in real time with **click-through** mode for games, plus new **`📋` (copy translation)** and **`T` (copy original text)** buttons in the hover toolbar.
+- **📌 Auto Screenshot Pinning (Snipaste-style)** — After `Print Screen` / `Win+Shift+S`, get a non-activating top-right toast to pin screenshots always-on-top with drag, **Mouse Wheel** zoom (`20%–300%`), **`Ctrl` + Wheel** opacity (`20%–100%`), **Inner Zoom (`Shift` + Wheel, `100%–800%`)**, free-form frame resizing, and a **6-color Brush (`✎`)**. Also available from clipboard history image cards.
 - **⚡ Instant Frameless Overlay** — Native Windows 11 Acrylic Blur with silky 144 FPS animations, adaptive ambient card glow, and zero taskbar clutter.
 - **🔎 Smart Live Search** — Finds games, apps, and files even with typos, wrong keyboard layout, or aliases (`Steam`, `Epic Games`, `Discord`, Desktop & Start Menu auto-discovered on first launch).
-- **🌐 Screen / Photo Translator + Text Copy (133 Languages)** — Freeze the screen, drag any area, recognize text locally via **smart multi-language Windows OCR** (RU / EN / mixed), and translate into **any of the 133 Google Translate languages** with one-click **`📋 Text` (`Ctrl+Shift+C`)** to copy the recognized original text, **Copy (`Ctrl+C`)** for the translation, reply translator, and history drawer.
-- **🎯 Auto Live Subtitle / Chat Translator** — Select a subtitle or chat zone once; AURA automatically detects any source language and translates it in real time into the language selected in the window (with **click-through** mode for games and one-click **`📋` / `T`** copy buttons in the hover toolbar).
 - **🤖 Built-in AI Screen Assistant (Google Gemini)** — Click **✨ AI** next to any selected screen area to analyze screenshots, explain errors, or pick from 4 auto-generated quick questions *(uses your own free Gemini API key stored 100% locally)*.
 - **📋 Smart Clipboard History** — Saves text & images, supports live search, pinning, one-click pin-to-screen for images, and instant paste via click, <kbd>Enter</kbd>, or <kbd>1</kbd>–<kbd>9</kbd>.
-- **📌 Auto Screenshot Pinning (Snipaste-style)** — After taking a screenshot (`Print Screen` / `Win+Shift+S`), AURA shows a non-activating top-right toast to pin it always-on-top with drag, mouse-wheel zoom (`20–300%`), `Ctrl + Wheel` opacity (`20–100%`), inner zoom (`Shift + Wheel`, `100–800%`), free-form resize, and a 6-color brush (`✎`). Also available from clipboard history cards.
-- **🎮 Custom PC Modes & Tray Controller** — Create, edit, and delete your own profiles (with custom colors, icons, power plans, apps to close via presets or running-apps picker, and apps to launch from your launcher or disk) and switch them in one click from the tray corner popup.
 - **🎨 10 Glass Themes + Instant `EN / RU` Toggle** — Violet, Black, White, Ocean, Emerald, Ruby, Sunset, Sakura, Cyberpunk, and Gold + adjustable glass opacity.
 
 ---
@@ -56,8 +58,8 @@
 
 ### 📥 Installation
 
-1. Download **`AuraLauncher_Setup_0.9.4.exe`** from **[Releases](https://github.com/ihnipisi-jpg/AuraLauncher/releases/latest)**.
-2. Run the installer — no admin privileges required (installs cleanly to `%LOCALAPPDATA%\Programs\AURA Launcher` and preserves your existing settings/data on upgrade).
+1. Download **`AuraLauncher_Setup_0.9.4.exe`** from **Assets** below.
+2. Run the installer — no admin privileges required (installs cleanly to `%LOCALAPPDATA%\Programs\AURA Launcher` and preserves your existing settings/data when upgrading).
 3. Press <kbd>Alt</kbd> + <kbd>Space</kbd> anywhere to launch AURA!
 
 > [!NOTE]
@@ -68,16 +70,6 @@
 
 ---
 
-### 🛠 Run from Source
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py --show
-```
-
----
-
 <details>
 <summary>🇷🇺 <b>Описание на русском языке (нажмите, чтобы раскрыть)</b></summary>
 
@@ -85,15 +77,12 @@ python -m venv .venv
 
 Современный безрамочный оверлей для **Windows 11** в стиле матового стекла (Acrylic Blur + 144 FPS анимации):
 
-- **Мгновенный лаунчер (<kbd>Alt</kbd> + <kbd>Space</kbd>)** — автопоиск игр Steam (с обложками), Epic Games, Discord и ярлыков, умный поиск с исправлением раскладки, контроль запущенных окон, часы и питание ПК.
-- **Переводчик по фото + копирование текста (<kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd>)** — заморозка экрана, **умный мультиязычный Windows OCR** (корректно читает русский, английский и смешанный RU/EN текст), выбор из **всех 133 языков Google Переводчика**, копирование как перевода (`Ctrl+C`), так и **распознанного текста с экрана** (`📋 Текст` / `Ctrl+Shift+C`), встроенный переводчик ответов и история.
-- **Автоматический живой перевод (<kbd>Alt</kbd> + <kbd>T</kbd>)** — сам определяет любой язык в выделенной области (субтитры, чат в играх), переводит на выбранный в окне язык в реальном времени и позволяет в один клик скопировать перевод (`📋`) или оригинал (`T`).
-- **ИИ-помощник (Google Gemini)** — анализ скриншотов и 4 быстрых вопроса по картинке (ваш бесплатный API-ключ хранится только локально).
-- **Умный буфер обмена (<kbd>Alt</kbd> + <kbd>V</kbd>)** — текст и изображения, поиск, закрепление и быстрая вставка по `1–9`.
-- **Автозакрепление скриншотов (аналог Snipaste)** — после снимка экрана (`Print Screen` / `Win+Shift+S`) появляется уведомление без перехвата фокуса с предложением закрепить картинку поверх всех окон: перетаскивание, масштаб колёсиком (`20–300%`), прозрачность `Ctrl + колёсико` (`20–100%`), лупа внутри рамки (`Shift + колёсико`, `100–800%`), свободное изменение рамки и кисть (`✎`). Доступно и из истории буфера.
-- **Настраиваемые режимы ПК** — создавайте, редактируйте и удаляйте собственные режимы в удобном окне (из меню трея, угловой панели `⚙` или настроек `⚙ → Режимы ПК…`): готовые пресеты (*Браузеры*, *Мессенджеры*, *Торренты*), выбор из запущенных программ, запуск игр и приложений прямо из лаунчера, выбор цвета, значка и схемы питания.
-- **10 тем оформления + кнопка `EN / RU`** — мгновенное переключение языка интерфейса прямо в лаунчере.
-
-**Установка:** скачайте `AuraLauncher_Setup_0.9.4.exe` в разделе **[Releases](https://github.com/ihnipisi-jpg/AuraLauncher/releases/latest)** и запустите (права администратора не требуются, настройки при обновлении сохраняются).
-
-</details>
+- **🎮 Конструктор режимов ПК (НОВОЕ в v0.9.4)** — открывается из меню трея, по кнопке `⚙` в угловой панели режимов или из настроек (`⚙ → Режимы ПК…`):
+  - **создание, редактирование и удаление** любых режимов, выбор цвета индикатора в трее, значка и безопасный сброс к стандартным;
+  - **какие программы закрывать:** готовые кнопки-пресеты (*Браузеры*, *Мессенджеры*, *Торренты*), выбор прямо из **списка запущенных программ**, ручной ввод или выбор `.exe` — браузеры закрываются мягко (с сохранением вкладок), а системные процессы Windows защищены;
+  - **какие программы запускать:** выбор игр и приложений прямо из вашего **AURA Launcher** или с диска (уже открытые программы не дублируются);
+  - **схема питания Windows:** *Не менять*, *Сбалансированная*, *Высокая* или *Максимальная производительность* (с авторазблокировкой).
+- **🌐 Переводчик по фото + копирование текста (ОБНОВЛЕНО в v0.9.4, <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd>)** — заморозка экрана, **умный мультиязычный Windows OCR** (корректно распознаёт русский, английский и смешанный RU/EN текст без латинской каши), выбор из **всех 133 языков Google Переводчика**, отдельная кнопка **`📋 Текст`** (`Ctrl+Shift+C`) для копирования распознанного оригинала, кнопка копирования перевода (`Ctrl+C`), встроенный переводчик ответов и история.
+- **🎯 Живой перевод области (ОБНОВЛЕНО в v0.9.4, <kbd>Alt</kbd> + <kbd>T</kbd>)** — сам определяет любой язык в выделенной области (субтитры, чат в играх), переводит в реальном времени (есть режим сквозного клика) и позволяет в один клик скопировать перевод (`📋`) или оригинал (`T`).
+- **📌 Автозакрепление скриншотов (аналог Snipaste)** — после `Print Screen` / `Win+Shift+S` в правом верхнем углу выезжает уведомление без перехвата фокуса с предложением закрепить снимок поверх игр и окон: масштаб колёсиком (`20%–300%`), прозрачность `Ctrl + колёсико`, **лупа внутри рамки (`Shift + колёсико`, `100%–800%`)**, свободное изменение формы рамки и **кисть на 6 цветов (`✎`)**. Доступно и из карточек буфера обмена.
+- **⚡ Мгновенный лаунчер (<kbd
