@@ -18,7 +18,7 @@
 
 <br/>
 
-<img width="800" alt="AURA Launcher v0.9.5 Demo" src="aura-trailer.gif" />
+<img width="800" alt="AURA Launcher v0.9.5 Demo" src="https://raw.githubusercontent.com/ihnipisi-jpg/AuraLauncher/acc1473b22379f09e9860cc50b49e29eba5e3eaf/aura-trailer.gif" />
 
 </div>
 
