@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass, field
 import datetime
 import json
 import os
@@ -17,6 +18,7 @@ import psutil
 from i18n import tr
 from storage import DATA_DIR, ensure_dirs
 
+# Built-in mode IDs (kept for backward compatibility)
 MODE_NORMAL = "normal"
 MODE_GAMING = "gaming"
 MODE_SUPER_GAMING = "super_gaming"
@@ -29,9 +31,35 @@ MODE_LABELS: Dict[str, str] = {
     MODE_SUPER_GAMING: "Super Gaming",
 }
 
+# Power plan options
+POWER_UNCHANGED = "unchanged"
+POWER_BALANCED = "balanced"
+POWER_HIGH = "high"
+POWER_ULTIMATE = "ultimate"
+VALID_POWER_PLANS = (POWER_UNCHANGED, POWER_BALANCED, POWER_HIGH, POWER_ULTIMATE)
 
-def get_mode_label(mode: str) -> str:
-    return tr(f"mode.{mode}") if mode in ALL_MODES else tr("mode.normal")
+# Palette for mode customization
+MODE_COLOR_PALETTE: Tuple[str, ...] = (
+    "#3b82f6",
+    "#22c55e",
+    "#ef4444",
+    "#a855f7",
+    "#f59e0b",
+    "#06b6d4",
+    "#ec4899",
+    "#64748b",
+)
+
+MODE_ICON_PALETTE: Tuple[str, ...] = (
+    "●",
+    "▶",
+    "⚡",
+    "🎮",
+    "💼",
+    "🎬",
+    "🌙",
+    "🔥",
+)
 
 # Windows Power Plan GUIDs
 GUID_BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
@@ -69,6 +97,87 @@ ROBLOX_PROCESSES: Set[str] = {
     "robloxcrashhandler.exe",
 }
 
+# Critical system processes that must NEVER be closed by any mode
+PROTECTED_SYSTEM_PROCESSES: Set[str] = {
+    "system",
+    "system idle process",
+    "registry",
+    "memory compression",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "winlogon.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "sihost.exe",
+    "fontdrvhost.exe",
+    "ctfmon.exe",
+    "taskmgr.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "runtimebroker.exe",
+    "auralauncher.exe",
+    "aurallauncher.exe",
+}
+
+# Friendly display names for popular apps
+FRIENDLY_PROCESS_NAMES: Dict[str, str] = {
+    "chrome.exe": "Google Chrome",
+    "msedge.exe": "Microsoft Edge",
+    "browser.exe": "Yandex Browser",
+    "opera.exe": "Opera",
+    "firefox.exe": "Mozilla Firefox",
+    "brave.exe": "Brave",
+    "qbittorrent.exe": "qBittorrent",
+    "utorrent.exe": "uTorrent",
+    "transmission-qt.exe": "Transmission",
+    "telegram.exe": "Telegram",
+    "whatsapp.exe": "WhatsApp",
+    "viber.exe": "Viber",
+    "skype.exe": "Skype",
+    "discord.exe": "Discord",
+    "steam.exe": "Steam",
+    "robloxplayerbeta.exe": "Roblox Player",
+    "robloxplayerlauncher.exe": "Roblox Launcher",
+    "robloxstudiobeta.exe": "Roblox Studio",
+    "roblox.exe": "Roblox",
+    "robloxcrashhandler.exe": "Roblox Crash Handler",
+    "obs64.exe": "OBS Studio",
+    "spotify.exe": "Spotify",
+    "code.exe": "VS Code",
+    "epicgameslauncher.exe": "Epic Games Launcher",
+    "vlc.exe": "VLC Player",
+    "winrar.exe": "WinRAR",
+    "notepad.exe": "Notepad",
+}
+
+# One-click presets for beginners in the Modes Editor
+PROCESS_PRESETS: Dict[str, List[Tuple[str, str]]] = {
+    "browsers": [
+        ("chrome.exe", "Google Chrome"),
+        ("msedge.exe", "Microsoft Edge"),
+        ("browser.exe", "Yandex Browser"),
+        ("opera.exe", "Opera"),
+        ("firefox.exe", "Mozilla Firefox"),
+        ("brave.exe", "Brave"),
+    ],
+    "messengers": [
+        ("telegram.exe", "Telegram"),
+        ("whatsapp.exe", "WhatsApp"),
+        ("viber.exe", "Viber"),
+        ("skype.exe", "Skype"),
+    ],
+    "torrents": [
+        ("qbittorrent.exe", "qBittorrent"),
+        ("utorrent.exe", "uTorrent"),
+        ("transmission-qt.exe", "Transmission"),
+    ],
+}
+
 CONFIG_FILE = DATA_DIR / "modes_config.json"
 LOG_FILE = DATA_DIR / "modes.log"
 
@@ -82,6 +191,37 @@ _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 _CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
 
 
+def normalize_exe_name(raw: str) -> str:
+    """Normalize a user-entered process name or file path to lowercase '<name>.exe'."""
+    text = (raw or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    if "\\" in text or "/" in text:
+        text = Path(text).name
+    text = text.strip().lower()
+    if not text:
+        return ""
+    if not text.endswith(".exe"):
+        text = f"{text}.exe"
+    return text
+
+
+def is_protected_process(exe: str) -> bool:
+    return (exe or "").strip().lower() in PROTECTED_SYSTEM_PROCESSES
+
+
+def friendly_name_for_exe(exe: str) -> str:
+    low = (exe or "").strip().lower()
+    if low in FRIENDLY_PROCESS_NAMES:
+        return FRIENDLY_PROCESS_NAMES[low]
+    stem = low[:-4] if low.endswith(".exe") else low
+    return stem.replace("_", " ").replace("-", " ").title() or low
+
+
+def get_mode_label(mode: str) -> str:
+    return tr(f"mode.{mode}") if mode in ALL_MODES else tr("mode.normal")
+
+
 def _log(message: str) -> None:
     try:
         ensure_dirs()
@@ -90,6 +230,174 @@ def _log(message: str) -> None:
             fh.write(f"[{ts}] {message}\n")
     except Exception:
         pass
+
+
+@dataclass
+class ModeProcessEntry:
+    exe: str
+    name: str = ""
+
+    def __post_init__(self) -> None:
+        self.exe = normalize_exe_name(self.exe)
+        if not self.name and self.exe:
+            self.name = friendly_name_for_exe(self.exe)
+
+    def to_dict(self) -> dict:
+        return {"exe": self.exe, "name": self.name}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Optional["ModeProcessEntry"]:
+        if isinstance(data, str):
+            exe = normalize_exe_name(data)
+            return cls(exe=exe) if exe else None
+        if not isinstance(data, dict):
+            return None
+        exe = normalize_exe_name(str(data.get("exe") or ""))
+        if not exe:
+            return None
+        name = str(data.get("name") or "").strip() or friendly_name_for_exe(exe)
+        return cls(exe=exe, name=name)
+
+
+@dataclass
+class ModeLaunchEntry:
+    name: str
+    path: str
+    args: List[str] = field(default_factory=list)
+    process_name: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "path": self.path,
+            "args": list(self.args),
+            "process_name": self.process_name,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Optional["ModeLaunchEntry"]:
+        if not isinstance(data, dict):
+            return None
+        path = str(data.get("path") or "").strip()
+        if not path:
+            return None
+        name = str(data.get("name") or "").strip()
+        if not name:
+            name = Path(path).stem if "://" not in path else path
+        raw_args = data.get("args")
+        args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
+        proc = str(data.get("process_name") or "").strip().lower()
+        return cls(name=name, path=path, args=args, process_name=proc)
+
+
+@dataclass
+class ModeProfile:
+    id: str
+    name: str
+    use_i18n_name: bool = False
+    color: str = "#3b82f6"
+    icon: str = "●"
+    power_plan: str = POWER_BALANCED
+    close_processes: List[ModeProcessEntry] = field(default_factory=list)
+    launch_apps: List[ModeLaunchEntry] = field(default_factory=list)
+    builtin: bool = False
+
+    def display_name(self) -> str:
+        if self.use_i18n_name and self.id in ALL_MODES:
+            return tr(f"mode.{self.id}")
+        return self.name.strip() or (tr(f"mode.{self.id}") if self.id in ALL_MODES else self.id)
+
+    def auto_subtitle(self) -> str:
+        parts: List[str] = []
+        if self.power_plan == POWER_BALANCED:
+            parts.append(tr("power.balanced"))
+        elif self.power_plan == POWER_HIGH:
+            parts.append(tr("power.high"))
+        elif self.power_plan == POWER_ULTIMATE:
+            parts.append(tr("power.ultimate"))
+        if self.close_processes:
+            parts.append(tr("mode.sub.close", n=len(self.close_processes)))
+        if self.launch_apps:
+            parts.append(tr("mode.sub.launch", n=len(self.launch_apps)))
+        if not parts:
+            return tr("power.unchanged")
+        return " • ".join(parts)
+
+    def clone(self) -> "ModeProfile":
+        return ModeProfile(
+            id=self.id,
+            name=self.name,
+            use_i18n_name=self.use_i18n_name,
+            color=self.color,
+            icon=self.icon,
+            power_plan=self.power_plan,
+            close_processes=[ModeProcessEntry(e.exe, e.name) for e in self.close_processes],
+            launch_apps=[
+                ModeLaunchEntry(e.name, e.path, list(e.args), e.process_name)
+                for e in self.launch_apps
+            ],
+            builtin=self.builtin,
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "use_i18n_name": self.use_i18n_name,
+            "color": self.color,
+            "icon": self.icon,
+            "power_plan": self.power_plan,
+            "close_processes": [e.to_dict() for e in self.close_processes],
+            "launch_apps": [e.to_dict() for e in self.launch_apps],
+            "builtin": self.builtin,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Optional["ModeProfile"]:
+        if not isinstance(data, dict):
+            return None
+        mid = str(data.get("id") or "").strip()
+        if not mid:
+            return None
+        name = str(data.get("name") or "").strip() or mid
+        use_i18n = bool(data.get("use_i18n_name", False))
+        color = str(data.get("color") or "#3b82f6").strip()
+        if not re.match(r"^#[0-9a-fA-F]{6}$", color):
+            color = "#3b82f6"
+        icon = str(data.get("icon") or "●").strip() or "●"
+        power_plan = str(data.get("power_plan") or POWER_BALANCED).strip()
+        if power_plan not in VALID_POWER_PLANS:
+            power_plan = POWER_BALANCED
+
+        close_list: List[ModeProcessEntry] = []
+        seen_close: Set[str] = set()
+        for raw_p in data.get("close_processes") or []:
+            entry = ModeProcessEntry.from_dict(raw_p)
+            if entry and entry.exe not in seen_close and not is_protected_process(entry.exe):
+                seen_close.add(entry.exe)
+                close_list.append(entry)
+
+        launch_list: List[ModeLaunchEntry] = []
+        seen_launch: Set[str] = set()
+        for raw_l in data.get("launch_apps") or []:
+            entry = ModeLaunchEntry.from_dict(raw_l)
+            if entry:
+                key = entry.path.lower()
+                if key not in seen_launch:
+                    seen_launch.add(key)
+                    launch_list.append(entry)
+
+        return cls(
+            id=mid,
+            name=name,
+            use_i18n_name=use_i18n,
+            color=color,
+            icon=icon,
+            power_plan=power_plan,
+            close_processes=close_list,
+            launch_apps=launch_list,
+            builtin=bool(data.get("builtin", False)),
+        )
 
 
 def discover_steam_path() -> str:
@@ -153,8 +461,82 @@ def discover_discord_launch() -> Tuple[str, List[str]]:
     return "", ["--processStart", "Discord.exe"]
 
 
+def build_default_modes(
+    steam_path: str = "",
+    discord_path: str = "",
+    discord_args: Optional[List[str]] = None,
+) -> List[ModeProfile]:
+    """Build the 3 classic built-in AURA modes."""
+    if not steam_path:
+        steam_path = discover_steam_path()
+    if not discord_path:
+        discord_path, d_args = discover_discord_launch()
+        if discord_args is None:
+            discord_args = d_args
+    elif discord_args is None:
+        discord_args = ["--processStart", "Discord.exe"]
+
+    launch_gaming: List[ModeLaunchEntry] = []
+    if steam_path:
+        launch_gaming.append(
+            ModeLaunchEntry(name="Steam", path=steam_path, args=[], process_name="steam.exe")
+        )
+    if discord_path:
+        launch_gaming.append(
+            ModeLaunchEntry(
+                name="Discord",
+                path=discord_path,
+                args=list(discord_args),
+                process_name="discord.exe",
+            )
+        )
+
+    browsers = [ModeProcessEntry(exe, name) for exe, name in PROCESS_PRESETS["browsers"]]
+    super_close = (
+        [ModeProcessEntry(exe, name) for exe, name in PROCESS_PRESETS["browsers"]]
+        + [ModeProcessEntry(exe, name) for exe, name in PROCESS_PRESETS["torrents"]]
+        + [ModeProcessEntry(exe, name) for exe, name in PROCESS_PRESETS["messengers"]]
+    )
+
+    return [
+        ModeProfile(
+            id=MODE_NORMAL,
+            name="Normal",
+            use_i18n_name=True,
+            color="#3b82f6",
+            icon="●",
+            power_plan=POWER_BALANCED,
+            close_processes=[],
+            launch_apps=[],
+            builtin=True,
+        ),
+        ModeProfile(
+            id=MODE_GAMING,
+            name="Gaming",
+            use_i18n_name=True,
+            color="#22c55e",
+            icon="▶",
+            power_plan=POWER_BALANCED,
+            close_processes=browsers,
+            launch_apps=[ModeLaunchEntry(e.name, e.path, list(e.args), e.process_name) for e in launch_gaming],
+            builtin=True,
+        ),
+        ModeProfile(
+            id=MODE_SUPER_GAMING,
+            name="Super Gaming",
+            use_i18n_name=True,
+            color="#ef4444",
+            icon="⚡",
+            power_plan=POWER_ULTIMATE,
+            close_processes=super_close,
+            launch_apps=[ModeLaunchEntry(e.name, e.path, list(e.args), e.process_name) for e in launch_gaming],
+            builtin=True,
+        ),
+    ]
+
+
 def load_modes_config() -> dict:
-    """Load modes_config.json and auto-populate Steam/Discord paths if missing."""
+    """Load modes_config.json and auto-migrate v1 configs to editable modes list."""
     ensure_dirs()
     data: dict = {}
     if CONFIG_FILE.exists():
@@ -188,8 +570,29 @@ def load_modes_config() -> dict:
         data["ultimate_power_guid"] = ""
         changed = True
 
-    if data.get("last_mode") not in ALL_MODES:
-        data["last_mode"] = MODE_NORMAL
+    # Load or migrate modes list
+    parsed_modes: List[ModeProfile] = []
+    raw_modes = data.get("modes")
+    if isinstance(raw_modes, list):
+        seen_ids: Set[str] = set()
+        for raw_m in raw_modes:
+            prof = ModeProfile.from_dict(raw_m)
+            if prof and prof.id not in seen_ids:
+                seen_ids.add(prof.id)
+                parsed_modes.append(prof)
+
+    if not parsed_modes:
+        parsed_modes = build_default_modes(
+            steam_path=str(data.get("steam_path") or ""),
+            discord_path=str(data.get("discord_path") or ""),
+            discord_args=list(data.get("discord_args") or []),
+        )
+        data["modes"] = [m.to_dict() for m in parsed_modes]
+        changed = True
+
+    valid_ids = {m.id for m in parsed_modes}
+    if data.get("last_mode") not in valid_ids:
+        data["last_mode"] = parsed_modes[0].id
         changed = True
 
     if changed or not CONFIG_FILE.exists():
@@ -207,6 +610,82 @@ def save_modes_config(config: dict) -> None:
         )
     except Exception as exc:
         _log(f"Failed to save modes_config.json: {exc}")
+
+
+def get_running_user_processes() -> List[Tuple[str, str]]:
+    """
+    Return a clean sorted list of (friendly_label, exe_lower) for currently running
+    user processes (excluding critical Windows system processes and AURA itself).
+    Processes with visible top-level windows are prioritized with readable titles.
+    """
+    pid_titles: Dict[int, str] = {}
+    try:
+        user32 = ctypes.windll.user32
+        EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value.strip()
+                if not title:
+                    return True
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value and pid.value not in pid_titles:
+                    pid_titles[pid.value] = title
+            except Exception:
+                pass
+            return True
+
+        cb = EnumWindowsProc(_cb)
+        user32.EnumWindows(cb, 0)
+    except Exception as exc:
+        _log(f"Window enumeration error in get_running_user_processes: {exc}")
+
+    own_pid = os.getpid()
+    by_exe: Dict[str, Tuple[bool, str]] = {}  # exe -> (has_window, label)
+
+    try:
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pid = int(proc.info.get("pid") or 0)
+                name = (proc.info.get("name") or "").strip()
+                exe = name.lower()
+                if not exe or not exe.endswith(".exe"):
+                    continue
+                if pid == own_pid or is_protected_process(exe):
+                    continue
+                has_win = pid in pid_titles
+                if exe in FRIENDLY_PROCESS_NAMES:
+                    label = FRIENDLY_PROCESS_NAMES[exe]
+                elif has_win:
+                    raw_title = pid_titles[pid]
+                    short_title = raw_title.split(" - ")[-1].strip() if " - " in raw_title else raw_title
+                    label = short_title if 2 <= len(short_title) <= 36 else friendly_name_for_exe(exe)
+                else:
+                    label = friendly_name_for_exe(exe)
+
+                prev = by_exe.get(exe)
+                if prev is None or (has_win and not prev[0]):
+                    by_exe[exe] = (has_win, label)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception as exc:
+        _log(f"Process scan error in get_running_user_processes: {exc}")
+
+    # Sort: visible windowed apps first, then alphabetically by friendly label
+    items = [
+        (label, exe, has_win)
+        for exe, (has_win, label) in by_exe.items()
+    ]
+    items.sort(key=lambda t: (not t[2], t[0].lower(), t[1]))
+    return [(label, exe) for label, exe, _has_win in items]
 
 
 def _run_powercfg(args: List[str]) -> subprocess.CompletedProcess:
@@ -228,6 +707,18 @@ def _set_power_plan_balanced() -> bool:
         _log(f"Failed to set Balanced power plan: {res.stderr.strip() or res.stdout.strip()}")
     except Exception as exc:
         _log(f"Error setting Balanced power plan: {exc}")
+    return False
+
+
+def _set_power_plan_high() -> bool:
+    try:
+        res = _run_powercfg(["/setactive", GUID_HIGH_PERFORMANCE])
+        if res.returncode == 0:
+            _log("Power plan set to High Performance.")
+            return True
+        _log(f"Failed to set High Performance power plan: {res.stderr.strip() or res.stdout.strip()}")
+    except Exception as exc:
+        _log(f"Error setting High Performance power plan: {exc}")
     return False
 
 
@@ -268,7 +759,6 @@ def _set_power_plan_ultimate(config: dict) -> str:
     except Exception as exc:
         _log(f"Direct Ultimate Performance activation failed: {exc}")
 
-    # Check cached or already-listed Ultimate Performance scheme
     candidates: List[str] = []
     cached_guid = str(config.get("ultimate_power_guid") or "").strip()
     if cached_guid:
@@ -289,7 +779,6 @@ def _set_power_plan_ultimate(config: dict) -> str:
         except Exception as exc:
             _log(f"Failed activating Ultimate Performance ({guid}): {exc}")
 
-    # Attempt to unlock Ultimate Performance scheme via duplicatescheme
     try:
         dup = _run_powercfg(["-duplicatescheme", GUID_ULTIMATE_PERFORMANCE])
         if dup.returncode == 0:
@@ -307,15 +796,8 @@ def _set_power_plan_ultimate(config: dict) -> str:
     except Exception as exc:
         _log(f"Error unlocking Ultimate Performance: {exc}")
 
-    # Fallback to High Performance
-    try:
-        res = _run_powercfg(["/setactive", GUID_HIGH_PERFORMANCE])
-        if res.returncode == 0:
-            _log("Fallback power plan set to High Performance.")
-            return tr("power.high")
-        _log(f"High Performance fallback failed: {res.stderr.strip() or res.stdout.strip()}")
-    except Exception as exc:
-        _log(f"Error setting High Performance fallback: {exc}")
+    if _set_power_plan_high():
+        return tr("power.high")
 
     return tr("power.unchanged")
 
@@ -350,12 +832,18 @@ def _send_wm_close_to_pids(target_pids: Set[int]) -> Set[int]:
 
 
 def _find_matching_processes(target_names: Set[str]) -> List[psutil.Process]:
+    safe_targets = {n.lower() for n in target_names if n and not is_protected_process(n)}
+    if not safe_targets:
+        return []
+    own_pid = os.getpid()
     matched: List[psutil.Process] = []
     try:
         for proc in psutil.process_iter(["pid", "name"]):
             try:
+                if proc.pid == own_pid:
+                    continue
                 name = (proc.info.get("name") or "").lower()
-                if name in target_names:
+                if name in safe_targets:
                     matched.append(proc)
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
@@ -382,13 +870,11 @@ def _close_processes_gracefully(target_names: Set[str], wait_seconds: float = 3.
         f"WM_CLOSE sent to {len(signaled_pids)} PID(s)."
     )
 
-    # Wait up to wait_seconds for graceful shutdown
     try:
         _gone, alive = psutil.wait_procs(procs, timeout=wait_seconds)
     except Exception:
         alive = [p for p in procs if p.is_running()]
 
-    # Re-check for any surviving processes matching target_names
     still_running = _find_matching_processes(target_names)
     alive_by_pid = {p.pid: p for p in alive}
     for p in still_running:
@@ -430,52 +916,117 @@ def _is_process_running(names: Set[str]) -> bool:
     return False
 
 
-def _launch_app_if_not_running(
-    exe_path: str,
-    args: List[str],
-    check_names: Set[str],
-    label: str,
-) -> bool:
-    if _is_process_running(check_names):
-        _log(f"{label} is already running; skipping launch.")
+def _launch_entry_if_not_running(entry: ModeLaunchEntry) -> bool:
+    raw_path = (entry.path or "").strip()
+    if not raw_path:
+        _log(f"{entry.name}: path is empty; skipping launch.")
         return False
 
-    if not exe_path:
-        _log(f"{label} path is empty; cannot launch.")
+    check_exe = (entry.process_name or "").strip().lower()
+    if not check_exe and "://" not in raw_path:
+        check_exe = Path(raw_path).name.lower()
+
+    if check_exe and check_exe.endswith(".exe") and _is_process_running({check_exe}):
+        _log(f"{entry.name} ({check_exe}) is already running; skipping launch.")
         return False
 
-    path_obj = Path(exe_path)
+    is_uri = "://" in raw_path
+    is_shortcut = raw_path.lower().endswith((".lnk", ".url"))
+    if is_uri or is_shortcut:
+        try:
+            os.startfile(raw_path)
+            _log(f"Launched {entry.name} via startfile: {raw_path}")
+            return True
+        except Exception as exc:
+            _log(f"Failed to start {entry.name} ({raw_path}): {exc}")
+            return False
+
+    path_obj = Path(raw_path)
     if not path_obj.is_file():
-        _log(f"{label} executable not found at: {exe_path}")
+        _log(f"{entry.name} executable not found at: {raw_path}")
         return False
 
     try:
         subprocess.Popen(
-            [str(path_obj), *args],
+            [str(path_obj), *entry.args],
             cwd=str(path_obj.parent),
             creationflags=_DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP,
             close_fds=True,
         )
-        _log(f"Launched {label}: {exe_path} {' '.join(args)}".strip())
+        _log(f"Launched {entry.name}: {raw_path} {' '.join(entry.args)}".strip())
         return True
     except Exception as exc:
-        _log(f"Failed to launch {label}: {exc}")
+        _log(f"Failed to launch {entry.name}: {exc}")
         return False
 
 
 class ModeSwitcher:
-    """Thread-safe controller for Normal, Gaming, and Super Gaming system modes."""
+    """Thread-safe controller for customizable PC modes."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.config: dict = load_modes_config()
-        self._current_mode: str = self.config.get("last_mode", MODE_NORMAL)
-        if self._current_mode not in ALL_MODES:
-            self._current_mode = MODE_NORMAL
+        self._modes: List[ModeProfile] = self._parse_modes_from_config(self.config)
+        self._current_mode: str = str(self.config.get("last_mode") or "")
+        if not self.get_mode(self._current_mode):
+            self._current_mode = self._modes[0].id
+
+    @staticmethod
+    def _parse_modes_from_config(config: dict) -> List[ModeProfile]:
+        modes: List[ModeProfile] = []
+        seen: Set[str] = set()
+        for raw_m in config.get("modes") or []:
+            prof = ModeProfile.from_dict(raw_m)
+            if prof and prof.id not in seen:
+                seen.add(prof.id)
+                modes.append(prof)
+        if not modes:
+            modes = build_default_modes(
+                steam_path=str(config.get("steam_path") or ""),
+                discord_path=str(config.get("discord_path") or ""),
+                discord_args=list(config.get("discord_args") or []),
+            )
+        return modes
 
     @property
     def current_mode(self) -> str:
         return self._current_mode
+
+    def get_modes(self) -> List[ModeProfile]:
+        return [m.clone() for m in self._modes]
+
+    def get_mode(self, mode_id: str) -> Optional[ModeProfile]:
+        for m in self._modes:
+            if m.id == mode_id:
+                return m.clone()
+        return None
+
+    def get_current_profile(self) -> ModeProfile:
+        prof = self.get_mode(self._current_mode)
+        if prof is not None:
+            return prof
+        return self._modes[0].clone()
+
+    def save_modes(self, modes: List[ModeProfile]) -> None:
+        clean = [m.clone() for m in modes if m and m.id]
+        if not clean:
+            return
+        with self._lock:
+            self._modes = clean
+            if not any(m.id == self._current_mode for m in self._modes):
+                self._current_mode = self._modes[0].id
+            self.config["modes"] = [m.to_dict() for m in self._modes]
+            self.config["last_mode"] = self._current_mode
+            save_modes_config(self.config)
+
+    def reset_to_defaults(self) -> List[ModeProfile]:
+        defaults = build_default_modes(
+            steam_path=str(self.config.get("steam_path") or ""),
+            discord_path=str(self.config.get("discord_path") or ""),
+            discord_args=list(self.config.get("discord_args") or []),
+        )
+        self.save_modes(defaults)
+        return self.get_modes()
 
     def switch_mode_async(
         self,
@@ -483,7 +1034,7 @@ class ModeSwitcher:
         on_done: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         """Switch to `mode` in a background daemon thread so UI/tray never blocks."""
-        if mode not in ALL_MODES:
+        if not self.get_mode(mode):
             return
         self._current_mode = mode
 
@@ -504,44 +1055,42 @@ class ModeSwitcher:
             daemon=True,
         ).start()
 
-    def _apply_mode_sync(self, mode: str) -> str:
-        _log(f"=== Switching mode to: {mode} ===")
-        # Reload config on each switch so manual edits to modes_config.json take effect immediately
+    def _apply_mode_sync(self, mode_id: str) -> str:
+        _log(f"=== Switching mode to: {mode_id} ===")
         self.config = load_modes_config()
+        self._modes = self._parse_modes_from_config(self.config)
+        profile = next((m for m in self._modes if m.id == mode_id), None)
+        if profile is None:
+            return ""
 
-        if mode == MODE_NORMAL:
-            _set_power_plan_balanced()
-            return tr("mode.normal.status")
+        details: List[str] = []
 
-        if mode == MODE_GAMING:
-            _set_power_plan_balanced()
-            _close_processes_gracefully(BROWSER_PROCESSES, wait_seconds=3.0)
-            self._launch_gaming_apps()
-            return tr("mode.gaming.status")
-
-        if mode == MODE_SUPER_GAMING:
+        # 1. Power plan
+        if profile.power_plan == POWER_BALANCED:
+            if _set_power_plan_balanced():
+                details.append(tr("power.balanced"))
+        elif profile.power_plan == POWER_HIGH:
+            if _set_power_plan_high():
+                details.append(tr("power.high"))
+        elif profile.power_plan == POWER_ULTIMATE:
             plan_name = _set_power_plan_ultimate(self.config)
-            targets = BROWSER_PROCESSES | TORRENT_PROCESSES | MESSENGER_PROCESSES | ROBLOX_PROCESSES
-            _close_processes_gracefully(targets, wait_seconds=3.0)
-            self._launch_gaming_apps()
-            return tr("mode.super_gaming.status", plan=plan_name)
+            if plan_name:
+                details.append(plan_name)
 
-        return ""
+        # 2. Close processes gently
+        close_names = {e.exe for e in profile.close_processes if e.exe and not is_protected_process(e.exe)}
+        if close_names:
+            closed_cnt = _close_processes_gracefully(close_names, wait_seconds=3.0)
+            if closed_cnt > 0:
+                details.append(tr("mode.status.closed", n=closed_cnt))
 
-    def _launch_gaming_apps(self) -> None:
-        steam_path = str(self.config.get("steam_path") or "")
-        discord_path = str(self.config.get("discord_path") or "")
-        discord_args = list(self.config.get("discord_args") or [])
+        # 3. Launch apps if not already running
+        launched_cnt = 0
+        for entry in profile.launch_apps:
+            if _launch_entry_if_not_running(entry):
+                launched_cnt += 1
+        if launched_cnt > 0:
+            details.append(tr("mode.status.launched", n=launched_cnt))
 
-        _launch_app_if_not_running(
-            steam_path,
-            [],
-            {"steam.exe"},
-            "Steam",
-        )
-        _launch_app_if_not_running(
-            discord_path,
-            discord_args,
-            {"discord.exe"},
-            "Discord",
-        )
+        summary = " • ".join(details) if details else tr("mode.status.applied")
+        return tr("mode.status.summary", name=profile.display_name(), details=summary)

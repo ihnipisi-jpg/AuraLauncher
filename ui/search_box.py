@@ -15,6 +15,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
 
+from launcher_styles import resolve_style_palette
 from themes import ThemeSpec, get_theme
 from ui.widgets import CLOCK_144, _damp
 
@@ -72,6 +73,7 @@ class GlowingSearchInput(QWidget):
     def __init__(self, theme: Optional[ThemeSpec] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._theme: ThemeSpec = theme or get_theme("violet")
+        self._ui_style: str = "glass"
         self._focused: bool = False
         self._has_text: bool = False
         self._glow: float = 0.0
@@ -116,7 +118,73 @@ class GlowingSearchInput(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(320, 40)
 
-    # --- Theme ---
+    # --- Style & Theme ---
+    def set_ui_style(self, style_id: str) -> None:
+        if self._ui_style == style_id:
+            return
+        self._ui_style = style_id
+        if style_id != "glass":
+            CLOCK_144.remove(self._step)
+            self._glow = 1.0 if (self._focused or self._has_text) else 0.0
+            self._glow_target = self._glow
+        else:
+            self._update_glow_target()
+        self._refresh_edit_stylesheet()
+        self.update()
+
+    def _refresh_edit_stylesheet(self) -> None:
+        theme = self._theme
+        if self._ui_style in ("obsidian", "tactile"):
+            pal = resolve_style_palette(self._ui_style, theme)
+            ph = QColor(pal.text_muted)
+            ph.setAlpha(185)
+            sel = QColor(pal.accent)
+            sel.setAlpha(72 if pal.is_light else 90)
+            ph_css = f"rgba({ph.red()}, {ph.green()}, {ph.blue()}, {ph.alpha()})"
+            sel_css = f"rgba({sel.red()}, {sel.green()}, {sel.blue()}, {sel.alpha()})"
+            fw = "500" if self._ui_style == "tactile" else "400"
+            self._edit.setStyleSheet(
+                f"""
+                QLineEdit {{
+                    background: transparent;
+                    border: none;
+                    padding: 0px;
+                    color: {pal.text_primary};
+                    font-family: "Segoe UI Variable", "Segoe UI";
+                    font-size: 13px;
+                    font-weight: {fw};
+                    selection-background-color: {sel_css};
+                    selection-color: {pal.text_primary};
+                    placeholder-text-color: {ph_css};
+                }}
+                """
+            )
+            return
+
+        placeholder_col = (
+            "rgba(51, 65, 85, 0.58)" if theme.is_light else "rgba(226, 232, 240, 0.52)"
+        )
+        accent = QColor(theme.accent)
+        sel_bg = QColor(accent)
+        sel_bg.setAlpha(115 if theme.is_light else 135)
+        sel_bg_css = f"rgba({sel_bg.red()}, {sel_bg.green()}, {sel_bg.blue()}, {sel_bg.alpha()})"
+
+        self._edit.setStyleSheet(
+            f"""
+            QLineEdit {{
+                background: transparent;
+                border: none;
+                padding: 0px;
+                color: {theme.text_primary};
+                font-family: "Segoe UI Variable", "Segoe UI";
+                font-size: 13px;
+                selection-background-color: {sel_bg_css};
+                selection-color: {theme.text_primary};
+                placeholder-text-color: {placeholder_col};
+            }}
+            """
+        )
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         self._bg_idle = _parse_css_color(theme.input_bg, QColor(255, 255, 255, 30))
@@ -140,28 +208,7 @@ class GlowingSearchInput(QWidget):
             self._grad_c3 = sw2 if sw2.lightness() > 60 else accent.lighter(115)
             self._grad_hi = _lerp_color(accent, QColor("#ffffff"), 0.65)
 
-        placeholder_col = (
-            "rgba(51, 65, 85, 0.58)" if theme.is_light else "rgba(226, 232, 240, 0.52)"
-        )
-        sel_bg = QColor(accent)
-        sel_bg.setAlpha(115 if theme.is_light else 135)
-        sel_bg_css = f"rgba({sel_bg.red()}, {sel_bg.green()}, {sel_bg.blue()}, {sel_bg.alpha()})"
-
-        self._edit.setStyleSheet(
-            f"""
-            QLineEdit {{
-                background: transparent;
-                border: none;
-                padding: 0px;
-                color: {theme.text_primary};
-                font-family: "Segoe UI Variable", "Segoe UI";
-                font-size: 13px;
-                selection-background-color: {sel_bg_css};
-                selection-color: {theme.text_primary};
-                placeholder-text-color: {placeholder_col};
-            }}
-            """
-        )
+        self._refresh_edit_stylesheet()
         self.update()
 
     # --- Proxy API (drop-in replacement for QLineEdit) ---
@@ -230,6 +277,10 @@ class GlowingSearchInput(QWidget):
     def _update_glow_target(self) -> None:
         active = self._focused or self._has_text
         self._glow_target = 1.0 if active else 0.0
+        if self._ui_style != "glass":
+            self._glow = self._glow_target
+            self.update()
+            return
         if self.isVisible() and (active or self._glow > 0.004):
             CLOCK_144.add(self._step)
 
@@ -305,6 +356,34 @@ class GlowingSearchInput(QWidget):
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self._ui_style == "obsidian":
+            pal = resolve_style_palette("obsidian", self._theme)
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            active = self._focused or self._has_text
+            bg = QColor(pal.input_focus_bg if active else pal.input_bg)
+            border = QColor(pal.input_focus_border if active else pal.input_border)
+            p.setBrush(bg)
+            p.setPen(QPen(border, 1.25 if active else 1.0))
+            p.drawRoundedRect(rect, 6.0, 6.0)
+            return
+
+        if self._ui_style == "tactile":
+            pal = resolve_style_palette("tactile", self._theme)
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            active = self._focused or self._has_text
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(pal.input_focus_bg if active else pal.input_bg))
+            p.drawRoundedRect(rect, 8.0, 8.0)
+            sh = QColor(pal.ink_shadow)
+            sh.setAlpha(28 if pal.is_light else 90)
+            p.setPen(QPen(sh, 1.5))
+            p.drawLine(QPointF(rect.left() + 8.0, rect.top() + 2.0), QPointF(rect.right() - 8.0, rect.top() + 2.0))
+            border = QColor(pal.input_focus_border if active else pal.input_border)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(border, 2.0 if active else 1.6))
+            p.drawRoundedRect(rect, 8.0, 8.0)
+            return
 
         pad = self._OUTER_PAD
         rect = QRectF(pad, pad, self.width() - 2.0 * pad, self.height() - 2.0 * pad)

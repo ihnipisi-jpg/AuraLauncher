@@ -50,6 +50,7 @@ from clipboard_manager import ClipboardManager
 from core.mode_switcher import ModeSwitcher
 from core.tray_controller import AuraTrayController
 from i18n import set_ui_lang, tr
+from launcher_styles import LauncherStyleSpec, get_launcher_style, resolve_style_palette
 from process_tracker import (
     RunningWindowInfo,
     focus_window,
@@ -79,9 +80,11 @@ from ui.clipboard_overlay import ClipboardOverlay
 from ui.flow_layout import FlowLayout
 from ui.live_translate import LiveTranslateController
 from ui.mode_popup import ModeCornerPopup, ModeSwitchHudToast
+from ui.modes_editor import ModesEditorDialog
 from ui.screen_translate import ScreenTranslateOverlay
 from ui.screenshot_pin import ScreenshotPinController
 from ui.search_box import GlowingSearchInput
+from ui.style_picker import StylePickerDialog, StyleSwitcherButton
 from ui.widgets import (
     AddEditDialog,
     AppCard,
@@ -103,7 +106,7 @@ from ui.win_glass import (
     HOTKEY_ID_LIVE_TRANSLATE,
     HOTKEY_ID_TOGGLE,
     HOTKEY_ID_TRANSLATE,
-    enable_windows_glass,
+    apply_window_backdrop,
     force_foreground_window,
     register_clipboard_hotkey,
     register_global_hotkey,
@@ -124,6 +127,7 @@ def _resource_path(relative: str) -> Path:
 
 class MainWindow(QMainWindow):
     _sig_tray_modes_popup = pyqtSignal()
+    _sig_tray_modes_editor = pyqtSignal()
     _sig_tray_quit = pyqtSignal()
     _sig_mode_switched = pyqtSignal(str, str)
 
@@ -133,6 +137,7 @@ class MainWindow(QMainWindow):
         self.settings: AuraSettings = load_settings()
         set_ui_lang(self.settings.ui_language)
         self._theme: ThemeSpec = get_theme(self.settings.theme)
+        self._ui_style: LauncherStyleSpec = get_launcher_style(self.settings.ui_style)
         self._mode_switcher = ModeSwitcher()
         self._tray_controller: Optional[AuraTrayController] = None
         self._active_category = "all"
@@ -141,6 +146,7 @@ class MainWindow(QMainWindow):
         self._hotkey_registered = False
         self._force_quit = False
         self._modal_depth = 0
+        self._modes_editor_open = False
         self._start_hidden = start_hidden
 
         # Cards, running state & keyboard navigation
@@ -194,6 +200,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_theme(self.settings.theme, save=False)
+        self._apply_ui_style(self.settings.ui_style, save=False, rebuild_grid=False)
         self._setup_tray()
 
         # Ensure native HWND exists immediately so hotkeys work even while hidden in tray!
@@ -219,6 +226,7 @@ class MainWindow(QMainWindow):
         self._clipboard_overlay.pin_image_requested.connect(self._screenshot_pin.pin_image)
         self._startup_toast = StartupToastWindow(tr("startup.ready"))
         self._startup_toast.apply_theme(self._theme)
+        self._apply_ui_style(self._ui_style.id, save=False, rebuild_grid=False)
 
         # Auto-discover Steam, Discord, and games on first launch if library is empty
         if not self.storage.items:
@@ -238,11 +246,16 @@ class MainWindow(QMainWindow):
         )
 
     def _setup_tray(self) -> None:
-        self._mode_popup = ModeCornerPopup(theme=self._theme)
+        self._mode_popup = ModeCornerPopup(
+            theme=self._theme,
+            modes=self._mode_switcher.get_modes(),
+        )
         self._mode_popup.mode_selected.connect(self._on_popup_mode_selected)
+        self._mode_popup.edit_modes_requested.connect(self._open_modes_editor)
         self._mode_hud_toast = ModeSwitchHudToast(theme=self._theme)
 
         self._sig_tray_modes_popup.connect(self._toggle_modes_popup)
+        self._sig_tray_modes_editor.connect(self._open_modes_editor)
         self._sig_tray_quit.connect(self._quit_app)
         self._sig_mode_switched.connect(self._on_mode_switched)
 
@@ -254,6 +267,7 @@ class MainWindow(QMainWindow):
             on_open_modes_popup=self._sig_tray_modes_popup.emit,
             on_quit_launcher=self._sig_tray_quit.emit,
             on_mode_switched=self._sig_mode_switched.emit,
+            on_open_modes_editor=self._sig_tray_modes_editor.emit,
         )
         self._tray_controller.start()
 
@@ -267,9 +281,43 @@ class MainWindow(QMainWindow):
         if self._tray_controller is not None:
             self._tray_controller.select_mode(mode)
 
+    def _open_modes_editor(self) -> None:
+        if self._modes_editor_open:
+            return
+        self._modes_editor_open = True
+        self._set_modal_active(True)
+        try:
+            parent_win = self if self.isVisible() else None
+            dlg = ModesEditorDialog(
+                self._mode_switcher.get_modes(),
+                self._mode_switcher.current_mode,
+                launcher_items=self.storage.items,
+                parent=parent_win,
+                theme=self._theme,
+                ui_style=self._ui_style.id,
+            )
+            if dlg.exec():
+                new_modes, activate_id = dlg.get_result()
+                self._mode_switcher.save_modes(new_modes)
+                if hasattr(self, "_mode_popup"):
+                    self._mode_popup.set_modes(
+                        self._mode_switcher.get_modes(),
+                        self._mode_switcher.current_mode,
+                    )
+                if self._tray_controller is not None:
+                    self._tray_controller.refresh_modes()
+                if activate_id and self._tray_controller is not None:
+                    self._tray_controller.select_mode(activate_id)
+                elif self.isVisible():
+                    self.toast.show_message(tr("modes_ed.saved_toast"))
+        finally:
+            self._modes_editor_open = False
+            self._set_modal_active(False)
+
     def _on_mode_switched(self, mode: str, status: str) -> None:
         if hasattr(self, "_mode_hud_toast"):
-            self._mode_hud_toast.show_mode(mode, status)
+            profile = self._mode_switcher.get_mode(mode) or self._mode_switcher.get_current_profile()
+            self._mode_hud_toast.show_mode(profile, status)
         if status and self.isVisible():
             self.toast.show_message(status)
 
@@ -410,7 +458,17 @@ class MainWindow(QMainWindow):
         force_foreground_window(int(self.winId()))
 
         self.search_input.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
-        CLOCK_144.add(self._step_overlay_fade)
+        if self._ui_style.instant_open:
+            self._overlay_alpha = 1.0
+            self._overlay_target = 1.0
+            self._overlay_scale = 1.0
+            self._overlay_scale_target = 1.0
+            self.setWindowOpacity(1.0)
+            if not self._overlay_base_pos.isNull():
+                self.move(self._overlay_base_pos)
+            self.update()
+        else:
+            CLOCK_144.add(self._step_overlay_fade)
 
     def hide_overlay(self) -> None:
         if hasattr(self, "theme_dropdown") and self.theme_dropdown.is_open():
@@ -421,17 +479,28 @@ class MainWindow(QMainWindow):
         self._clear_spotlight_cards()
         if not self.isVisible() or self._overlay_hiding:
             return
+        if self._ui_style.instant_open:
+            self._overlay_hiding = False
+            self._overlay_alpha = 0.0
+            self._overlay_target = 0.0
+            self.hide()
+            return
         self._overlay_base_pos = self.pos()
         self._overlay_hiding = True
         self._overlay_target = 0.0
         self._overlay_scale_target = 0.96
         CLOCK_144.add(self._step_overlay_fade)
 
+    def _apply_window_backdrop(self) -> None:
+        if not self._glass_applied:
+            return
+        apply_window_backdrop(int(self.winId()), self._ui_style.id, self._theme)
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._glass_applied:
             self._glass_applied = True
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            self._apply_window_backdrop()
 
     def closeEvent(self, event) -> None:
         if self._force_quit:
@@ -560,6 +629,15 @@ class MainWindow(QMainWindow):
         self.search_input.textChanged.connect(self._on_search_changed)
         self.search_input.installEventFilter(self)
         top_bar.addWidget(self.search_input, 1)
+
+        # Prominent Launcher Style Switcher button (opens live preview modal)
+        self.btn_style = StyleSwitcherButton(
+            theme=self._theme,
+            ui_style=self._ui_style.id,
+            parent=self,
+        )
+        self.btn_style.clicked.connect(self._open_style_picker)
+        top_bar.addWidget(self.btn_style)
 
         # In-launcher UI Language Switcher (EN / RU)
         self.btn_lang = GlassButton(
@@ -724,11 +802,17 @@ class MainWindow(QMainWindow):
         self.theme_dropdown.set_theme_state(self._theme.id)
         self._apply_styles()
 
-        is_light = self._theme.is_light
+        pal = resolve_style_palette(self._ui_style.id, self._theme)
         self.search_input.apply_theme(self._theme)
         self.filter_tabs.apply_theme(self._theme)
-        for btn in (self.btn_lang, self.btn_theme, self.btn_settings):
-            btn.set_light_mode(is_light)
+        if hasattr(self, "btn_style"):
+            self.btn_style.apply_theme(self._theme)
+        for btn in (self.btn_lang, self.btn_theme, self.btn_settings, self.empty_scan_btn, self.empty_btn):
+            btn.apply_theme(self._theme)
+            btn.set_light_mode(pal.is_light)
+        self.empty_scan_btn.set_accent(
+            QColor(pal.accent if self._ui_style.id != "glass" else "#6366f1")
+        )
         for card in self._cards:
             card.apply_theme(self._theme)
         self.sys_widget.apply_theme(self._theme)
@@ -753,10 +837,92 @@ class MainWindow(QMainWindow):
             self._mode_hud_toast.apply_theme(self._theme)
 
         if self._glass_applied:
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            self._apply_window_backdrop()
         self.update()
         if save:
             self.toast.show_message(tr("toast.theme", name=tr(f"theme.{self._theme.id}")))
+
+    def _apply_ui_style(self, style_id: str, save: bool = True, rebuild_grid: bool = True) -> None:
+        self._ui_style = get_launcher_style(style_id)
+        sid = self._ui_style.id
+        if save:
+            self.settings.ui_style = sid
+            save_settings(self.settings)
+
+        # Clear glass ambient effects when switching to solid styles
+        if sid != "glass":
+            self._hovered_card = None
+            self._ambient_alpha = 0.0
+            self._ambient_alpha_target = 0.0
+            CLOCK_144.remove(self._step_ambient_glow)
+
+        self.logo_mark.set_ui_style(sid)
+        self.empty_logo.set_ui_style(sid)
+        self.search_input.set_ui_style(sid)
+        self.btn_style.set_ui_style(sid)
+        self.filter_tabs.set_ui_style(sid)
+        self.sys_widget.set_ui_style(sid)
+        self.toast.set_ui_style(sid)
+        self.theme_dropdown.set_ui_style(sid)
+        if hasattr(self, "drop_overlay"):
+            self.drop_overlay.set_ui_style(sid)
+
+        pal = resolve_style_palette(sid, self._theme)
+        eff_light = pal.is_light
+        for btn in (self.btn_lang, self.btn_theme, self.btn_settings, self.empty_scan_btn, self.empty_btn):
+            btn.apply_theme(self._theme)
+            btn.set_ui_style(sid)
+            btn.set_light_mode(eff_light)
+
+        self.empty_scan_btn.set_accent(QColor(pal.accent if sid != "glass" else "#6366f1"))
+
+        if hasattr(self, "_clipboard_overlay"):
+            self._clipboard_overlay.apply_ui_style(sid)
+        if hasattr(self, "_screenshot_pin"):
+            self._screenshot_pin.apply_ui_style(sid)
+        if hasattr(self, "_translate_overlay"):
+            self._translate_overlay.apply_ui_style(sid)
+        if hasattr(self, "_live_translate"):
+            self._live_translate.apply_ui_style(sid)
+        if hasattr(self, "_startup_toast"):
+            self._startup_toast.apply_ui_style(sid)
+        if hasattr(self, "_mode_popup"):
+            self._mode_popup.apply_ui_style(sid)
+        if hasattr(self, "_mode_hud_toast"):
+            self._mode_hud_toast.apply_ui_style(sid)
+
+        self.flow_layout.set_spacing(self._ui_style.grid_h_spacing, self._ui_style.grid_v_spacing)
+        self._apply_styles()
+        self._apply_window_backdrop()
+        if rebuild_grid:
+            self._last_rendered_ids.clear()
+            self._refresh_grid(animate=False, force=True)
+        self.update()
+        if save:
+            self.toast.show_message(tr("toast.style_switched", name=tr(f"style.{sid}.name")))
+
+    def _open_style_picker(self) -> None:
+        if hasattr(self, "theme_dropdown") and self.theme_dropdown.is_open():
+            self.theme_dropdown.fold()
+            self.btn_theme.setChecked(False)
+        original_style = self._ui_style.id
+        self._set_modal_active(True)
+        try:
+            dlg = StylePickerDialog(
+                current_style=original_style,
+                theme=self._theme,
+                parent=self,
+            )
+            dlg.style_previewed.connect(
+                lambda sid: self._apply_ui_style(sid, save=False, rebuild_grid=True)
+            )
+            if dlg.exec():
+                self._apply_ui_style(dlg.selected_style(), save=True, rebuild_grid=True)
+            else:
+                if self._ui_style.id != original_style:
+                    self._apply_ui_style(original_style, save=False, rebuild_grid=True)
+        finally:
+            self._set_modal_active(False)
 
     def _on_translate_target_lang_changed(self, lang_code: str) -> None:
         if not lang_code:
@@ -779,6 +945,8 @@ class MainWindow(QMainWindow):
     def _apply_language(self) -> None:
         self.btn_lang.setText("EN" if self.settings.ui_language == "en" else "RU")
         self.btn_lang.setToolTip(tr("btn.lang.tooltip"))
+        if hasattr(self, "btn_style"):
+            self.btn_style.apply_language()
         self.btn_theme.setToolTip(tr("btn.theme.tooltip"))
         self.btn_settings.setToolTip(tr("btn.settings.tooltip"))
         self.search_input.setPlaceholderText(tr("search.placeholder"))
@@ -800,6 +968,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_startup_toast"):
             self._startup_toast.apply_language()
         if hasattr(self, "_mode_popup"):
+            self._mode_popup.set_modes(
+                self._mode_switcher.get_modes(),
+                self._mode_switcher.current_mode,
+            )
             self._mode_popup.apply_language()
         if hasattr(self, "_clipboard_overlay"):
             self._clipboard_overlay.apply_language()
@@ -815,43 +987,49 @@ class MainWindow(QMainWindow):
 
     def _apply_styles(self) -> None:
         t = self._theme
-        sb_bg = "rgba(15, 23, 42, 0.08)" if t.is_light else "rgba(255, 255, 255, 0.08)"
-        sb_handle = "rgba(15, 23, 42, 0.28)" if t.is_light else "rgba(255, 255, 255, 0.45)"
-        sb_hover = "rgba(15, 23, 42, 0.48)" if t.is_light else "rgba(255, 255, 255, 0.72)"
-        sb_press = "rgba(15, 23, 42, 0.65)" if t.is_light else "rgba(255, 255, 255, 0.90)"
+        sid = self._ui_style.id
+        pal = resolve_style_palette(sid, t)
+        sb_bg = pal.sb_bg
+        sb_handle = pal.sb_handle
+        sb_hover = pal.sb_hover
+        sb_press = pal.sb_press
+        count_col = pal.text_muted
+        title_col = pal.text_primary
+        sub_col = pal.text_muted
+        accent_col = pal.accent
         self.setStyleSheet(
             f"""
             #rootWidget, #gridContainer, #cardScroll {{
                 background: transparent;
             }}
             #logoIcon {{
-                color: {t.accent};
+                color: {accent_col};
                 font-size: 20px;
             }}
             #brandTitle {{
-                color: {t.text_primary};
+                color: {title_col};
                 font-family: "Segoe UI Variable", "Segoe UI";
                 font-size: 16px;
                 font-weight: 700;
                 letter-spacing: 4px;
             }}
             #countLabel {{
-                color: {t.text_muted};
-                font-family: "Segoe UI Variable", "Segoe UI";
-                font-size: 12px;
+                color: {count_col};
+                font-family: {"'Cascadia Mono', 'Consolas', monospace" if sid == "tactile" else "'Segoe UI Variable', 'Segoe UI'"};
+                font-size: {"11px" if sid == "tactile" else "12px"};
             }}
             #emptyIcon {{
-                color: {t.accent};
+                color: {accent_col};
                 font-size: 44px;
             }}
             #emptyTitle {{
-                color: {t.text_primary};
+                color: {title_col};
                 font-family: "Segoe UI Variable", "Segoe UI";
                 font-size: 20px;
                 font-weight: 600;
             }}
             #emptySub {{
-                color: {t.text_muted};
+                color: {sub_col};
                 font-family: "Segoe UI Variable", "Segoe UI";
                 font-size: 13px;
             }}
@@ -885,8 +1063,42 @@ class MainWindow(QMainWindow):
     # --- Settings Gear Menu ---
     def _show_settings_menu(self) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(
+        sid = self._ui_style.id
+        pal = resolve_style_palette(sid, self._theme)
+        if sid == "obsidian":
+            menu_qss = f"""
+            QMenu {{
+                background-color: {pal.surface_bg};
+                border: 1px solid {pal.border};
+                border-radius: 6px;
+                padding: 5px;
+                color: {pal.text_primary};
+                font-family: "Segoe UI Variable", "Segoe UI";
+                font-size: 13px;
+            }}
+            QMenu::item {{ padding: 7px 16px; border-radius: 4px; }}
+            QMenu::item:selected {{ background-color: {pal.surface_hover}; color: {pal.accent}; }}
+            QMenu::item:disabled {{ color: {pal.text_muted}; }}
+            QMenu::separator {{ height: 1px; background: {pal.divider}; margin: 4px 6px; }}
             """
+        elif sid == "tactile":
+            menu_qss = f"""
+            QMenu {{
+                background-color: {pal.surface_bg};
+                border: 1.5px solid {pal.border};
+                border-radius: 9px;
+                padding: 5px;
+                color: {pal.text_primary};
+                font-family: "Segoe UI Variable", "Segoe UI";
+                font-size: 13px;
+            }}
+            QMenu::item {{ padding: 7px 16px; border-radius: 5px; }}
+            QMenu::item:selected {{ background-color: {pal.accent}; color: {pal.text_on_accent}; }}
+            QMenu::item:disabled {{ color: {pal.text_muted}; }}
+            QMenu::separator {{ height: 1px; background: {pal.dot_color}; margin: 4px 6px; }}
+            """
+        else:
+            menu_qss = """
             QMenu {
                 background-color: rgba(20, 24, 38, 245);
                 border: 1px solid rgba(255, 255, 255, 0.24);
@@ -896,27 +1108,24 @@ class MainWindow(QMainWindow):
                 font-family: "Segoe UI Variable", "Segoe UI";
                 font-size: 13px;
             }
-            QMenu::item {
-                padding: 8px 18px;
-                border-radius: 9px;
-            }
-            QMenu::item:selected {
-                background-color: rgba(255, 255, 255, 0.16);
-            }
-            QMenu::item:disabled {
-                color: rgba(148, 163, 184, 180);
-            }
-            QMenu::separator {
-                height: 1px;
-                background: rgba(255, 255, 255, 0.12);
-                margin: 4px 8px;
-            }
+            QMenu::item { padding: 8px 18px; border-radius: 9px; }
+            QMenu::item:selected { background-color: rgba(255, 255, 255, 0.16); }
+            QMenu::item:disabled { color: rgba(148, 163, 184, 180); }
+            QMenu::separator { height: 1px; background: rgba(255, 255, 255, 0.12); margin: 4px 8px; }
             """
-        )
+        menu.setStyleSheet(menu_qss)
 
         act_settings = QAction(tr("menu.settings"), self)
         act_settings.triggered.connect(self._open_settings_dialog)
         menu.addAction(act_settings)
+
+        act_style = QAction(tr("menu.style"), self)
+        act_style.triggered.connect(self._open_style_picker)
+        menu.addAction(act_style)
+
+        act_modes = QAction(tr("menu.modes"), self)
+        act_modes.triggered.connect(self._open_modes_editor)
+        menu.addAction(act_modes)
 
         menu.addSeparator()
 
@@ -972,7 +1181,7 @@ class MainWindow(QMainWindow):
     def _grid_columns(self) -> int:
         margins = self.flow_layout.contentsMargins()
         avail = max(1, self.grid_container.width() - margins.left() - margins.right())
-        step = AppCard.CARD_W + self.flow_layout.horizontalSpacing()
+        step = self._ui_style.card_w + self.flow_layout.horizontalSpacing()
         return max(1, (avail + self.flow_layout.horizontalSpacing()) // step)
 
     def _set_selected_index(self, idx: int) -> None:
@@ -1043,6 +1252,8 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _update_spotlight_cards(self, global_pos: QPoint) -> None:
+        if self._ui_style.id != "glass":
+            return
         for card in self._cards:
             if card.isVisible():
                 local = card.mapFromGlobal(global_pos)
@@ -1053,6 +1264,8 @@ class MainWindow(QMainWindow):
             card.set_spotlight_cursor(None)
 
     def _on_card_hover_changed(self, card: AppCard, hovered: bool) -> None:
+        if self._ui_style.id != "glass":
+            return
         if hovered:
             self._hovered_card = card
             col = QColor(card.item.accent_color or self._theme.accent)
@@ -1110,10 +1323,73 @@ class MainWindow(QMainWindow):
         self._grid_nav_active = False
         self._refresh_grid(animate=True, fast=True, force=False)
 
-    # --- Clean Smooth iOS Frosted Glass Window Background ---
+    # --- Clean Smooth Window Background (3 distinct launcher styles) ---
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        sid = self._ui_style.id
+        if sid == "obsidian":
+            pal = resolve_style_palette("obsidian", self._theme)
+            rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+            radius = self._ui_style.window_radius
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, radius, radius)
+            p.setClipPath(clip)
+
+            base_grad = QLinearGradient(0, 0, 0, self.height())
+            base_grad.setColorAt(0.0, QColor(pal.window_bg))
+            base_grad.setColorAt(1.0, QColor(pal.window_bg_bot))
+            p.fillRect(rect, base_grad)
+
+            hdr = QRectF(0.0, 0.0, self.width(), 72.0)
+            p.fillRect(hdr, QColor(pal.header_bg))
+            p.setPen(QPen(QColor(pal.divider), 1.0))
+            p.drawLine(QPointF(0.0, hdr.bottom()), QPointF(self.width(), hdr.bottom()))
+
+            p.setClipping(False)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.drawRoundedRect(rect, radius, radius)
+            p.setPen(QPen(QColor(pal.border_hover), 1.0))
+            p.drawLine(QPointF(radius, 0.8), QPointF(self.width() - radius, 0.8))
+            return
+
+        if sid == "tactile":
+            pal = resolve_style_palette("tactile", self._theme)
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            radius = self._ui_style.window_radius
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, radius, radius)
+            p.setClipPath(clip)
+
+            base_grad = QLinearGradient(0, 0, 0, self.height())
+            base_grad.setColorAt(0.0, QColor(pal.window_bg))
+            base_grad.setColorAt(1.0, QColor(pal.window_bg_bot))
+            p.fillRect(rect, base_grad)
+
+            hdr = QRectF(0.0, 0.0, self.width(), 74.0)
+            p.fillRect(hdr, QColor(pal.header_bg))
+
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(pal.dot_color))
+            step = 18
+            y = int(hdr.bottom()) + 14
+            while y < self.height() - 8:
+                x = 18
+                while x < self.width() - 8:
+                    p.drawEllipse(QPointF(float(x), float(y)), 1.05, 1.05)
+                    x += step
+                y += step
+
+            p.setPen(QPen(QColor(pal.divider), 1.5))
+            p.drawLine(QPointF(0.0, hdr.bottom()), QPointF(self.width(), hdr.bottom()))
+
+            p.setClipping(False)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.drawRoundedRect(rect, radius, radius)
+            return
 
         if abs(self._overlay_scale - 1.0) > 0.001:
             cx, cy = self.width() * 0.5, self.height() * 0.5
@@ -1365,7 +1641,10 @@ class MainWindow(QMainWindow):
         while self.flow_layout.count():
             child = self.flow_layout.takeAt(0)
             if child and child.widget():
-                child.widget().deleteLater()
+                w = child.widget()
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         self._cards.clear()
 
         running_cnt = sum(1 for i in items if i.id in self._running_map)
@@ -1383,7 +1662,7 @@ class MainWindow(QMainWindow):
         self.empty_widget.hide()
         self.scroll_area.show()
 
-        stagger_step = 14 if fast else 22
+        stagger_step = self._ui_style.fast_stagger_ms if fast else self._ui_style.stagger_ms
         stagger_cap = 140 if fast else 220
 
         for idx, item in enumerate(items):
@@ -1394,6 +1673,8 @@ class MainWindow(QMainWindow):
                 is_running=is_running,
                 selected=(idx == 0),
                 theme=self._theme,
+                ui_style=self._ui_style.id,
+                card_index=idx + 1,
             )
             card.installEventFilter(self)
             card.hover_changed.connect(self._on_card_hover_changed)
@@ -1409,7 +1690,7 @@ class MainWindow(QMainWindow):
             card.context_menu_active.connect(self._set_modal_active)
             self.flow_layout.addWidget(card)
             self._cards.append(card)
-            if animate:
+            if animate and stagger_step > 0:
                 card.play_entrance(delay_ms=min(idx * stagger_step, stagger_cap))
 
         self._selected_index = 0 if self._cards else -1
@@ -1417,13 +1698,21 @@ class MainWindow(QMainWindow):
     # --- Actions ---
     def _open_settings_dialog(self) -> None:
         self._set_modal_active(True)
+        open_style_picker_after = False
         try:
             dlg = SettingsDialog(
                 self.settings,
                 autostart_enabled=is_autostart_enabled(),
                 parent=self,
                 theme=self._theme,
+                ui_style=self._ui_style.id,
             )
+
+            def _want_style_picker() -> None:
+                nonlocal open_style_picker_after
+                open_style_picker_after = True
+
+            dlg.style_picker_requested.connect(_want_style_picker)
             if dlg.exec():
                 old_lang = self.settings.ui_language
                 new_settings, autostart_on = dlg.get_values()
@@ -1448,6 +1737,8 @@ class MainWindow(QMainWindow):
                 self.toast.show_message(tr("toast.settings_saved"))
         finally:
             self._set_modal_active(False)
+        if open_style_picker_after:
+            QTimer.singleShot(0, self._open_style_picker)
 
     def _toggle_autostart(self, checked: bool) -> None:
         ok = set_autostart(checked)
@@ -1525,7 +1816,7 @@ class MainWindow(QMainWindow):
     def _open_add_dialog(self) -> None:
         self._set_modal_active(True)
         try:
-            dlg = AddEditDialog(parent=self)
+            dlg = AddEditDialog(parent=self, theme=self._theme, ui_style=self._ui_style.id)
             if dlg.exec():
                 vals = dlg.get_values()
                 item = create_item_from_path(vals["path"], category=vals["category"])
@@ -1542,7 +1833,7 @@ class MainWindow(QMainWindow):
     def _open_edit_dialog(self, item: AppItem) -> None:
         self._set_modal_active(True)
         try:
-            dlg = AddEditDialog(item=item, parent=self)
+            dlg = AddEditDialog(item=item, parent=self, theme=self._theme, ui_style=self._ui_style.id)
             if dlg.exec():
                 vals = dlg.get_values()
                 item.path = vals["path"]

@@ -85,39 +85,64 @@ $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Wind
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 
-$engine = $null
-$fallbackEngine = $null
-if ($targetLang -eq 'en' -or $targetLang.StartsWith('en-')) {
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$engines = @()
+$seenTags = @{}
+
+function Add-Engine($eng) {
+    if ($null -eq $eng) { return }
+    $tag = $eng.RecognizerLanguage.LanguageTag.ToLower()
+    if (-not $seenTags.ContainsKey($tag)) {
+        $seenTags[$tag] = $true
+        $script:engines += $eng
+    }
+}
+
+# 1. User profile language (e.g. ru-RU on Russian Windows)
+try {
+    Add-Engine ([Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages())
+} catch {}
+
+# 2. English OCR (en-US or any installed en-* language)
+try {
+    $enLang = [Windows.Globalization.Language]::new('en-US')
+    if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($enLang)) {
+        Add-Engine ([Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($enLang))
+    }
+} catch {}
+
+# 3. Also include installed Russian or target-language recognizer if distinct
+try {
+    $avail = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+    $wantPrefixes = @('ru', 'en')
+    if ($targetLang -and $targetLang.Length -ge 2) {
+        $wantPrefixes += $targetLang.Split('-')[0]
+    }
+    foreach ($pref in $wantPrefixes) {
+        foreach ($lang in $avail) {
+            $lt = $lang.LanguageTag.ToLower()
+            if ($lt -eq $pref -or $lt.StartsWith($pref + '-')) {
+                if (-not $seenTags.ContainsKey($lt)) {
+                    Add-Engine ([Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang))
+                }
+                break
+            }
+        }
+    }
+} catch {}
+
+$candidates = @()
+foreach ($eng in $engines) {
     try {
-        $enLang = [Windows.Globalization.Language]::new('en-US')
-        if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($enLang)) {
-            $fallbackEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($enLang)
+        $res = Await ($eng.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        $items = @(Extract-OcrLines $res)
+        $candidates += [PSCustomObject]@{
+            lang = $eng.RecognizerLanguage.LanguageTag
+            lines = @($items)
         }
     } catch {}
-} else {
-    try {
-        $enLang = [Windows.Globalization.Language]::new('en-US')
-        if ([Windows.Media.Ocr.OcrEngine]::IsLanguageSupported($enLang)) {
-            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($enLang)
-        }
-    } catch {}
-    $fallbackEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-}
-if ($null -eq $engine) {
-    $engine = $fallbackEngine
-    $fallbackEngine = $null
 }
 
-$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-$items = @(Extract-OcrLines $result)
-
-if ($items.Count -eq 0 -and $null -ne $fallbackEngine) {
-    $result2 = Await ($fallbackEngine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-    $items = @(Extract-OcrLines $result2)
-}
-
-ConvertTo-Json -InputObject @($items) -Compress -Depth 4
+ConvertTo-Json -InputObject @($candidates) -Compress -Depth 5
 """
 
 
@@ -205,23 +230,8 @@ def _prepare_image_for_ocr(image_path: str) -> str:
     return str(tmp)
 
 
-def _order_ocr_lines(raw_output: str) -> str:
-    """Reconstruct strict top-to-bottom, left-to-right visual reading order from OCR JSON."""
-    raw = raw_output.strip()
-    if not raw:
-        return ""
-    try:
-        parsed = json.loads(raw)
-    except Exception:
-        return raw
-
-    if isinstance(parsed, dict):
-        items = [parsed]
-    elif isinstance(parsed, list):
-        items = parsed
-    else:
-        return raw
-
+def _order_ocr_items(items: list) -> str:
+    """Reconstruct strict top-to-bottom, left-to-right visual reading order from OCR line dicts."""
     valid = []
     for it in items:
         if not isinstance(it, dict):
@@ -238,7 +248,6 @@ def _order_ocr_lines(raw_output: str) -> str:
     if not valid:
         return ""
 
-    # Sort roughly top-to-bottom, then left-to-right before row clustering
     valid.sort(key=lambda item: (item["y"], item["x"]))
 
     rows: List[List[dict]] = []
@@ -260,7 +269,6 @@ def _order_ocr_lines(raw_output: str) -> str:
             row_cys.append(item["cy"])
             row_hs.append(item["h"])
 
-    # Compute row bounds and sort rows strictly top-to-bottom
     row_records = []
     for r in rows:
         r.sort(key=lambda item: item["x"])
@@ -282,6 +290,135 @@ def _order_ocr_lines(raw_output: str) -> str:
         prev_bottom = bottom
 
     return "\n".join(out_lines).strip()
+
+
+_CYR_VOWELS = set("аеёиоуыэюяіїєАЕЁИОУЫЭЮЯІЇЄ")
+_LAT_VOWELS = set("aeiouyAEIOUY")
+_WEIRD_INNER_SYM = set("#|~^`\\")
+
+
+def _score_ocr_candidate(lang_tag: str, text: str) -> float:
+    """Score OCR text quality to distinguish genuine recognition from wrong-script gibberish."""
+    s = (text or "").strip()
+    if not s:
+        return -1e9
+
+    score = 0.0
+    cyr_total = 0
+    lat_total = 0
+    clean_cyr_words = 0
+    clean_lat_words = 0
+
+    for raw_tok in s.split():
+        core = raw_tok.strip(".,!?;:\"'«»()[]{}—–-…")
+        if not core:
+            continue
+
+        # Detect stray symbols glued to letters/digits (e.g. "no#4K04", "BbD(")
+        if any(ch in _WEIRD_INNER_SYM for ch in core):
+            score -= 6.0
+        if ("(" in raw_tok and ")" not in raw_tok) or (")" in raw_tok and "(" not in raw_tok):
+            if any(ch.isalpha() for ch in raw_tok):
+                score -= 4.0
+
+        cyr = sum(1 for ch in core if "\u0400" <= ch <= "\u04ff")
+        lat = sum(1 for ch in core if ("a" <= ch.lower() <= "z"))
+        dig = sum(1 for ch in core if ch.isdigit())
+        cyr_total += cyr
+        lat_total += lat
+
+        # Mixed Cyrillic + Latin inside the SAME word is a strong wrong-script OCR artifact
+        if cyr > 0 and lat > 0:
+            score -= 10.0
+            continue
+
+        # Digits mixed inside a word (e.g. "BTOPb1X", "gepHblV1", "yaaneHM9", "4K04")
+        if dig > 0 and (cyr > 0 or lat > 0):
+            if re.search(r"[A-Za-z\u0400-\u04ff]\d+[A-Za-z\u0400-\u04ff]|\d+[A-Za-z\u0400-\u04ff]\d+", core):
+                score -= 9.0
+                continue
+            if not re.match(r"^(?:v?\d+[A-Za-z]{0,3}|[A-Za-z]{1,4}\d{1,3})$", core):
+                score -= 5.0
+                continue
+
+        # Pure alphabetic word quality
+        letters_only = "".join(ch for ch in core if ch.isalpha())
+        if len(letters_only) >= 2:
+            # Count unnatural internal case transitions (e.g. "nepBbD", "ongTb", "TeKCT", "BMAHe")
+            transitions = 0
+            for a, b in zip(letters_only, letters_only[1:]):
+                if a.islower() and b.isupper():
+                    transitions += 1
+            is_normal_case = (
+                letters_only.islower()
+                or letters_only.isupper()
+                or (letters_only[0].isupper() and letters_only[1:].islower())
+            )
+            if is_normal_case:
+                score += 3.0
+                if cyr > 0:
+                    clean_cyr_words += 1
+                    if any(ch in _CYR_VOWELS for ch in letters_only):
+                        score += 1.5
+                elif lat > 0:
+                    clean_lat_words += 1
+                    if any(ch in _LAT_VOWELS for ch in letters_only):
+                        score += 1.5
+            else:
+                # Penalize random mixed case heavily (classic Cyrillic-read-as-Latin artifact)
+                score -= 3.5 + transitions * 3.0
+
+    lt = (lang_tag or "").lower()
+    if lt.startswith(("ru", "uk", "bg", "sr", "be")):
+        if cyr_total >= 3 and clean_cyr_words > 0 and cyr_total >= lat_total * 0.25:
+            score += 6.0
+        elif lat_total > 0 and cyr_total > 0 and lat_total >= cyr_total * 4:
+            # Mostly Latin text with a few stray Cyrillic lookalike hallucinations (e.g. "open" -> "ореп")
+            score -= 6.0
+    elif lt.startswith("en") and cyr_total == 0 and lat_total >= 3 and clean_lat_words > 0:
+        score += 3.0
+
+    return score
+
+
+def _order_ocr_lines(raw_output: str) -> str:
+    """Parse OCR JSON (single-engine or multi-engine candidates) and return the best ordered text."""
+    raw = raw_output.strip()
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return raw
+
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    if not isinstance(parsed, list):
+        return raw
+
+    # Multi-engine format: [{"lang": "ru-RU", "lines": [...]}, {"lang": "en-US", "lines": [...]}]
+    if parsed and isinstance(parsed[0], dict) and "lines" in parsed[0]:
+        best_text = ""
+        best_score = -1e12
+        for cand in parsed:
+            if not isinstance(cand, dict):
+                continue
+            lang_tag = str(cand.get("lang") or "")
+            lines = cand.get("lines")
+            if isinstance(lines, dict):
+                lines = [lines]
+            if not isinstance(lines, list) or not lines:
+                continue
+            ordered = _order_ocr_items(lines)
+            if not ordered:
+                continue
+            sc = _score_ocr_candidate(lang_tag, ordered)
+            if sc > best_score:
+                best_score = sc
+                best_text = ordered
+        return best_text
+
+    return _order_ocr_items(parsed)
 
 
 def recognize_text_windows_ocr(image_path: str, target_lang: str = "en") -> str:

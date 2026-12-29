@@ -28,7 +28,7 @@ class MARGINS(ctypes.Structure):
     ]
 
 
-def enable_windows_glass(hwnd: int, tint_abgr: int = 0x55181410) -> None:
+def enable_windows_glass(hwnd: int, tint_abgr: int = 0x55181410, dark_mode: bool = True) -> None:
     """Enable real Windows 11 Acrylic frosted glass blur and taskbar minimize support."""
     try:
         dwmapi = ctypes.windll.dwmapi
@@ -66,13 +66,13 @@ def enable_windows_glass(hwnd: int, tint_abgr: int = 0x55181410) -> None:
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
             )
 
-        # 1. Dark mode title/frame preference
-        dark_mode = ctypes.c_int(1)
+        # 1. Dark / light mode title/frame preference
+        dark_val = ctypes.c_int(1 if dark_mode else 0)
         dwmapi.DwmSetWindowAttribute(
             wintypes.HWND(hwnd),
             20,  # DWMWA_USE_IMMERSIVE_DARK_MODE
-            ctypes.byref(dark_mode),
-            ctypes.sizeof(dark_mode),
+            ctypes.byref(dark_val),
+            ctypes.sizeof(dark_val),
         )
 
         # 2. Windows 11 native rounded corners (clips the acrylic blur cleanly!)
@@ -116,6 +116,69 @@ def enable_windows_glass(hwnd: int, tint_abgr: int = 0x55181410) -> None:
         set_wca(wintypes.HWND(hwnd), ctypes.byref(data))
     except Exception:
         pass
+
+
+def disable_windows_glass(hwnd: int, corner_pref: int = 3, dark_mode: bool = True) -> None:
+    """Disable Acrylic blur and DWM backdrop for crisp solid launcher styles without recreating HWND."""
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        user32 = ctypes.windll.user32
+
+        dark_val = ctypes.c_int(1 if dark_mode else 0)
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            20,  # DWMWA_USE_IMMERSIVE_DARK_MODE
+            ctypes.byref(dark_val),
+            ctypes.sizeof(dark_val),
+        )
+
+        corner = ctypes.c_int(int(corner_pref))
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            33,  # DWMWA_WINDOW_CORNER_PREFERENCE
+            ctypes.byref(corner),
+            ctypes.sizeof(corner),
+        )
+
+        margins = MARGINS(0, 0, 0, 0)
+        dwmapi.DwmExtendFrameIntoClientArea(wintypes.HWND(hwnd), ctypes.byref(margins))
+
+        backdrop_type = ctypes.c_int(1)  # DWMSBT_NONE
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd),
+            38,  # DWMWA_SYSTEMBACKDROP_TYPE
+            ctypes.byref(backdrop_type),
+            ctypes.sizeof(backdrop_type),
+        )
+
+        accent = ACCENT_POLICY()
+        accent.AccentState = 0  # ACCENT_DISABLED
+        accent.AccentFlags = 0
+        accent.GradientColor = 0
+        accent.AnimationId = 0
+
+        data = WINDOWCOMPOSITIONATTRIBDATA()
+        data.Attribute = 19  # WCA_ACCENT_POLICY
+        data.Data = ctypes.addressof(accent)
+        data.SizeOfData = ctypes.sizeof(accent)
+
+        set_wca = user32.SetWindowCompositionAttribute
+        set_wca.argtypes = [wintypes.HWND, ctypes.POINTER(WINDOWCOMPOSITIONATTRIBDATA)]
+        set_wca.restype = ctypes.c_bool
+        set_wca(wintypes.HWND(hwnd), ctypes.byref(data))
+    except Exception:
+        pass
+
+
+def apply_window_backdrop(hwnd: int, style_id: str, theme) -> None:
+    """Apply the correct DWM/Acrylic backdrop for a (ui_style, theme) pair without recreating HWND."""
+    from launcher_styles import resolve_style_palette
+
+    pal = resolve_style_palette(style_id, theme)
+    if pal.uses_acrylic:
+        enable_windows_glass(hwnd, tint_abgr=theme.acrylic_tint_abgr, dark_mode=pal.dwm_dark_mode)
+    else:
+        disable_windows_glass(hwnd, corner_pref=pal.dwm_corner_pref, dark_mode=pal.dwm_dark_mode)
 
 
 HOTKEY_ID_TOGGLE = 0xA001

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 
 from PIL import Image, ImageDraw
 import pystray
@@ -12,11 +12,10 @@ from core.mode_switcher import (
     MODE_NORMAL,
     MODE_SUPER_GAMING,
     ModeSwitcher,
-    get_mode_label,
 )
 from i18n import tr
 
-# Mode indicator colors (primary RGB, highlight RGB)
+# Legacy mode indicator colors (primary RGB, highlight RGB)
 _MODE_COLORS = {
     MODE_NORMAL: ((59, 130, 246), (147, 197, 253)),       # Blue — Обычный
     MODE_GAMING: ((34, 197, 94), (134, 239, 172)),        # Green — Игровой
@@ -24,14 +23,34 @@ _MODE_COLORS = {
 }
 
 
-def build_tray_icon_image(mode: str, base_icon_path: Optional[Path] = None) -> Image.Image:
+def _hex_to_rgb_pair(hex_color: str) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            r = int(s[0:2], 16)
+            g = int(s[2:4], 16)
+            b = int(s[4:6], 16)
+            hr = min(255, int(r + (255 - r) * 0.45))
+            hg = min(255, int(g + (255 - g) * 0.45))
+            hb = min(255, int(b + (255 - b) * 0.45))
+            return ((r, g, b), (hr, hg, hb))
+        except ValueError:
+            pass
+    return _MODE_COLORS[MODE_NORMAL]
+
+
+def build_tray_icon_image(mode_or_color: str, base_icon_path: Optional[Path] = None) -> Image.Image:
     """
     Build a 64x64 RGBA tray icon with a crisp mode-colored status indicator.
+    Accepts either a `#RRGGBB` hex color or a legacy mode ID.
     Uses 2x supersampling (128x128 -> 64x64) for clean anti-aliased edges in Windows tray.
     """
     size = 128
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    primary, highlight = _MODE_COLORS.get(mode, _MODE_COLORS[MODE_NORMAL])
+    if (mode_or_color or "").startswith("#"):
+        primary, highlight = _hex_to_rgb_pair(mode_or_color)
+    else:
+        primary, highlight = _MODE_COLORS.get(mode_or_color, _MODE_COLORS[MODE_NORMAL])
 
     loaded_base: Optional[Image.Image] = None
     if base_icon_path is not None and base_icon_path.exists():
@@ -48,7 +67,6 @@ def build_tray_icon_image(mode: str, base_icon_path: Optional[Path] = None) -> I
     if loaded_base is not None:
         canvas.alpha_composite(loaded_base, (8, 8))
     else:
-        # Procedural fallback emblem if assets/aura.ico is unavailable
         draw.rounded_rectangle(
             (6, 6, size - 6, size - 6),
             radius=28,
@@ -56,13 +74,11 @@ def build_tray_icon_image(mode: str, base_icon_path: Optional[Path] = None) -> I
             outline=(*primary, 230),
             width=6,
         )
-        # Stylized diamond / "A" mark
         draw.polygon(
             [(64, 24), (96, 86), (64, 72), (32, 86)],
             fill=(248, 250, 252, 240),
         )
 
-    # Prominent mode indicator badge in bottom-right corner (clearly visible even at 16x16)
     cx, cy = 96, 96
     outer_r = 30
     inner_r = 22
@@ -74,7 +90,6 @@ def build_tray_icon_image(mode: str, base_icon_path: Optional[Path] = None) -> I
         (cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r),
         fill=(*primary, 255),
     )
-    # Small glossy highlight inside the indicator dot
     draw.ellipse(
         (cx - 11, cy - 13, cx - 1, cy - 3),
         fill=(*highlight, 220),
@@ -96,32 +111,43 @@ class AuraTrayController:
         on_open_modes_popup: Callable[[], None],
         on_quit_launcher: Callable[[], None],
         on_mode_switched: Optional[Callable[[str, str], None]] = None,
+        on_open_modes_editor: Optional[Callable[[], None]] = None,
     ) -> None:
         self._mode_switcher = mode_switcher
         self._base_icon_path = base_icon_path
         self._on_open_modes_popup = on_open_modes_popup
         self._on_quit = on_quit_launcher
         self._on_mode_switched = on_mode_switched
+        self._on_open_modes_editor = on_open_modes_editor
         self._icon: Optional[pystray.Icon] = None
         self._thread: Optional[threading.Thread] = None
         self._stopped = False
 
-    def _build_tooltip(self, mode: str) -> str:
-        label = get_mode_label(mode)
-        return f"AURA Launcher — {label}"
+    def _build_tooltip(self, mode_id: str) -> str:
+        prof = self._mode_switcher.get_mode(mode_id) or self._mode_switcher.get_current_profile()
+        return f"AURA Launcher — {prof.display_name()}"
 
-    def refresh_language(self) -> None:
+    def _color_for_mode(self, mode_id: str) -> str:
+        prof = self._mode_switcher.get_mode(mode_id) or self._mode_switcher.get_current_profile()
+        return prof.color
+
+    def refresh_modes(self) -> None:
         icon = self._icon
         if icon is None or self._stopped:
             return
         try:
+            current = self._mode_switcher.current_mode
             icon.menu = self._build_menu()
-            icon.title = self._build_tooltip(self._mode_switcher.current_mode)
+            icon.icon = build_tray_icon_image(self._color_for_mode(current), self._base_icon_path)
+            icon.title = self._build_tooltip(current)
             icon.update_menu()
         except Exception:
             pass
 
-    def select_mode(self, mode: str) -> None:
+    def refresh_language(self) -> None:
+        self.refresh_modes()
+
+    def select_mode(self, mode_id: str) -> None:
         def _after_switch(applied_mode: str, status: str) -> None:
             if self._on_mode_switched is not None:
                 try:
@@ -129,16 +155,16 @@ class AuraTrayController:
                 except Exception:
                     pass
 
-        self._mode_switcher.switch_mode_async(mode, on_done=_after_switch)
-        self._refresh_icon_and_menu(mode)
+        self._mode_switcher.switch_mode_async(mode_id, on_done=_after_switch)
+        self._refresh_icon_and_menu(mode_id)
 
-    def _refresh_icon_and_menu(self, mode: str) -> None:
+    def _refresh_icon_and_menu(self, mode_id: str) -> None:
         icon = self._icon
         if icon is None or self._stopped:
             return
         try:
-            icon.icon = build_tray_icon_image(mode, self._base_icon_path)
-            icon.title = self._build_tooltip(mode)
+            icon.icon = build_tray_icon_image(self._color_for_mode(mode_id), self._base_icon_path)
+            icon.title = self._build_tooltip(mode_id)
             icon.update_menu()
         except Exception:
             pass
@@ -149,33 +175,47 @@ class AuraTrayController:
         except Exception:
             pass
 
+    def _handle_open_modes_editor(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        if self._on_open_modes_editor is not None:
+            try:
+                self._on_open_modes_editor()
+            except Exception:
+                pass
+
     def _handle_quit(self, _icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         try:
             self._on_quit()
         except Exception:
             pass
 
+    def _make_mode_action(self, mode_id: str) -> Callable[[pystray.Icon, pystray.MenuItem], None]:
+        def _action(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+            self.select_mode(mode_id)
+        return _action
+
+    def _make_mode_checked(self, mode_id: str) -> Callable[[pystray.MenuItem], bool]:
+        def _checked(_item: pystray.MenuItem) -> bool:
+            return self._mode_switcher.current_mode == mode_id
+        return _checked
+
     def _build_menu(self) -> pystray.Menu:
-        modes_submenu = pystray.Menu(
+        modes = self._mode_switcher.get_modes()
+        submenu_items = [
             pystray.MenuItem(
-                get_mode_label(MODE_NORMAL),
-                lambda icon, item: self.select_mode(MODE_NORMAL),
-                checked=lambda item: self._mode_switcher.current_mode == MODE_NORMAL,
+                m.display_name(),
+                self._make_mode_action(m.id),
+                checked=self._make_mode_checked(m.id),
                 radio=True,
-            ),
-            pystray.MenuItem(
-                get_mode_label(MODE_GAMING),
-                lambda icon, item: self.select_mode(MODE_GAMING),
-                checked=lambda item: self._mode_switcher.current_mode == MODE_GAMING,
-                radio=True,
-            ),
-            pystray.MenuItem(
-                get_mode_label(MODE_SUPER_GAMING),
-                lambda icon, item: self.select_mode(MODE_SUPER_GAMING),
-                checked=lambda item: self._mode_switcher.current_mode == MODE_SUPER_GAMING,
-                radio=True,
-            ),
-        )
+            )
+            for m in modes
+        ]
+        if self._on_open_modes_editor is not None:
+            submenu_items.append(pystray.Menu.SEPARATOR)
+            submenu_items.append(
+                pystray.MenuItem(tr("tray.edit_modes"), self._handle_open_modes_editor)
+            )
+
+        modes_submenu = pystray.Menu(*submenu_items)
 
         return pystray.Menu(
             pystray.MenuItem(
@@ -194,7 +234,7 @@ class AuraTrayController:
             return
         self._stopped = False
         current = self._mode_switcher.current_mode
-        image = build_tray_icon_image(current, self._base_icon_path)
+        image = build_tray_icon_image(self._color_for_mode(current), self._base_icon_path)
         self._icon = pystray.Icon(
             name="AuraLauncher",
             icon=image,

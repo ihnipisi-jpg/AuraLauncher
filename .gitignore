@@ -1,0 +1,27 @@
+# User data & secrets (API keys, clipboard history, logs, cache)
+data/
+*.log
+
+# Python / virtualenv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build artifacts & binaries (publish via GitHub Releases)
+build/
+dist/
+*.exe
+*.zip
+*.msi
+
+# Node / Remotion promo video
+promo-video/node_modules/
+promo-video/out/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

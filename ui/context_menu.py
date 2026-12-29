@@ -19,9 +19,10 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QApplication, QWidget
 
+from launcher_styles import resolve_style_palette
 from themes import ThemeSpec, get_theme
 from ui.widgets import CLOCK_144, _damp
-from ui.win_glass import enable_windows_glass
+from ui.win_glass import apply_window_backdrop
 
 
 @dataclass
@@ -54,9 +55,11 @@ class AuraContextMenu(QWidget):
         self,
         theme: Optional[ThemeSpec] = None,
         parent: Optional[QWidget] = None,
+        ui_style: str = "glass",
     ) -> None:
         super().__init__(parent)
         self._theme: ThemeSpec = theme or get_theme("violet")
+        self._ui_style: str = ui_style
         self._entries: List[_MenuEntry] = []
         self._hovered_idx: int = -1
         self._pressed_idx: int = -1
@@ -158,7 +161,7 @@ class AuraContextMenu(QWidget):
         self.show()
 
         if not self._glass_applied:
-            enable_windows_glass(int(self.winId()), self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
             self._glass_applied = True
 
         self.raise_()
@@ -315,6 +318,78 @@ class AuraContextMenu(QWidget):
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if self._ui_style == "obsidian":
+            pal = resolve_style_palette("obsidian", self._theme)
+            outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.drawRoundedRect(outer, 6.0, 6.0)
+            p.setFont(self._font)
+            acc = QColor(pal.accent)
+            for entry in self._entries:
+                if entry.kind == "separator":
+                    cy = entry.rect.center().y()
+                    p.setPen(QPen(QColor(pal.divider), 1.0))
+                    p.drawLine(QPointF(entry.rect.left(), cy), QPointF(entry.rect.right(), cy))
+                    continue
+                hv = entry.hover
+                r = entry.rect
+                if hv > 0.01:
+                    hov_c = QColor(220, 38, 38) if entry.danger else QColor(pal.surface_hover)
+                    hov_c.setAlpha(int((48 if entry.danger else 255) * hv))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(hov_c)
+                    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0)
+                    if not entry.danger:
+                        tick = QColor(acc)
+                        tick.setAlpha(int(255 * hv))
+                        p.setBrush(tick)
+                        p.drawRect(QRectF(r.left() + 1.0, r.top() + 7.0, 2.2, r.height() - 14.0))
+                text_col = QColor("#dc2626" if pal.is_light else "#f87171") if entry.danger else QColor(pal.text_primary)
+                p.setPen(text_col)
+                p.drawText(
+                    r.adjusted(self.ITEM_PAD_X, 0.0, -self.ITEM_PAD_X, 0.0),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    entry.label,
+                )
+            return
+
+        if self._ui_style == "tactile":
+            pal = resolve_style_palette("tactile", self._theme)
+            outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
+            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(QColor(pal.border), 1.5))
+            p.drawRoundedRect(outer, 9.0, 9.0)
+            p.setFont(self._font)
+            for entry in self._entries:
+                if entry.kind == "separator":
+                    cy = entry.rect.center().y()
+                    div = QColor(pal.border)
+                    div.setAlpha(65)
+                    p.setPen(QPen(div, 1.0))
+                    p.drawLine(QPointF(entry.rect.left(), cy), QPointF(entry.rect.right(), cy))
+                    continue
+                hv = entry.hover
+                r = entry.rect
+                is_hot = hv > 0.35
+                if hv > 0.01:
+                    bg_col = QColor("#dc2626") if entry.danger else QColor(pal.accent)
+                    bg_col.setAlpha(int(255 * hv))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(bg_col)
+                    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+                if entry.danger:
+                    text_col = QColor("#ffffff") if is_hot else QColor("#dc2626")
+                else:
+                    text_col = QColor(pal.text_on_accent) if is_hot else QColor(pal.text_primary)
+                p.setPen(text_col)
+                p.drawText(
+                    r.adjusted(self.ITEM_PAD_X, 0.0, -self.ITEM_PAD_X, 0.0),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    entry.label,
+                )
+            return
 
         t = self._theme
         outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)

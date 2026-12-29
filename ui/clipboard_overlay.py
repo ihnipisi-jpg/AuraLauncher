@@ -29,10 +29,11 @@ from PyQt6.QtWidgets import (
 
 from clipboard_manager import ClipboardEntry, ClipboardManager, MAX_CLIPBOARD_ITEMS
 from i18n import format_rel_time as _format_rel_time, tr
+from launcher_styles import get_launcher_style, resolve_style_palette
 from process_tracker import focus_window
 from themes import ThemeSpec, get_theme
 from ui.widgets import AuraLogoWidget, CLOCK_144, GlassButton, SmoothScrollArea, _damp
-from ui.win_glass import enable_windows_glass, force_foreground_window
+from ui.win_glass import apply_window_backdrop, force_foreground_window
 
 user32 = ctypes.windll.user32
 
@@ -59,12 +60,21 @@ class _ClipboardItemCard(QWidget):
     delete_clicked = pyqtSignal(str)
     pin_to_screen_clicked = pyqtSignal(ClipboardEntry)
 
-    def __init__(self, entry: ClipboardEntry, slot_num: int, selected: bool = False, theme: Optional[ThemeSpec] = None, parent=None):
+    def __init__(
+        self,
+        entry: ClipboardEntry,
+        slot_num: int,
+        selected: bool = False,
+        theme: Optional[ThemeSpec] = None,
+        ui_style: str = "glass",
+        parent=None,
+    ):
         super().__init__(parent)
         self.entry = entry
         self._slot_num = slot_num
         self._selected = selected
         self._theme: ThemeSpec = theme or get_theme("violet")
+        self._ui_style: str = ui_style
         self._hover = 0.0
         self._hover_target = 0.0
         self._thumb: Optional[QPixmap] = None
@@ -93,6 +103,10 @@ class _ClipboardItemCard(QWidget):
 
     def set_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
+        self.update()
+
+    def set_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
         self.update()
 
     def _step(self, dt: float) -> bool:
@@ -143,28 +157,57 @@ class _ClipboardItemCard(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        sid = self._ui_style
         t = self._theme
-        accent_q = QColor(t.swatch)
-        ring_q = QColor(t.accent)
+        pal = resolve_style_palette(sid, t)
+        accent_q = QColor(t.swatch if sid == "glass" else pal.accent)
+        ring_q = QColor(t.accent if sid == "glass" else pal.accent)
 
-        # Glass card surface
-        if t.is_light:
-            bg_alpha = int(175 + self._hover * 35 + (25 if self._selected else 0))
+        if sid == "tactile":
+            rect = QRectF(1.5, 1.5, self.width() - 5.5, self.height() - 6.0)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, min(245, bg_alpha)))
+            p.setBrush(QColor(pal.ink_shadow))
+            p.drawRoundedRect(rect.translated(2.5, 2.8), 8.0, 8.0)
+            p.setBrush(QColor(pal.surface_hover if (self._selected or self._hover > 0.2) else pal.surface_bg))
+            p.drawRoundedRect(rect, 8.0, 8.0)
+            card_r = 8.0
+        elif sid == "obsidian":
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(pal.surface_selected if self._selected else (pal.surface_hover if self._hover > 0.2 else pal.surface_bg)))
+            p.drawRoundedRect(rect, 6.0, 6.0)
+            if self._selected:
+                p.setBrush(ring_q)
+                p.drawRect(QRectF(rect.left() + 1.0, rect.top() + 9.0, 2.5, rect.height() - 18.0))
+            card_r = 6.0
         else:
-            bg_alpha = int(28 + self._hover * 20 + (18 if self._selected else 0))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, bg_alpha))
-        p.drawRoundedRect(rect, 14, 14)
+            rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+            if t.is_light:
+                bg_alpha = int(175 + self._hover * 35 + (25 if self._selected else 0))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, min(245, bg_alpha)))
+            else:
+                bg_alpha = int(28 + self._hover * 20 + (18 if self._selected else 0))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, bg_alpha))
+            p.drawRoundedRect(rect, 14, 14)
+            card_r = 14.0
 
         # Slot number badge (1..9 shortcut hint)
         badge_rect = QRectF(rect.left() + 10, rect.top() + 10, 22, 22)
-        p.setBrush(QColor(accent_q.red(), accent_q.green(), accent_q.blue(), 200 if self._selected else 115))
-        p.drawRoundedRect(badge_rect, 7, 7)
-        p.setPen(QColor(255, 255, 255, 245))
-        p.setFont(QFont("Segoe UI Variable", 8, QFont.Weight.DemiBold))
+        badge_r = 4.0 if sid != "glass" else 7.0
+        if sid == "glass":
+            p.setBrush(QColor(accent_q.red(), accent_q.green(), accent_q.blue(), 200 if self._selected else 115))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setFont(QFont("Segoe UI Variable", 8, QFont.Weight.DemiBold))
+            p.drawRoundedRect(badge_rect, badge_r, badge_r)
+            p.setPen(QColor(255, 255, 255, 245))
+        else:
+            p.setBrush(ring_q if self._selected else QColor(pal.recessed_bg))
+            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.drawRoundedRect(badge_rect, badge_r, badge_r)
+            p.setPen(QColor(pal.text_on_accent if self._selected else pal.text_primary))
+            p.setFont(QFont("Cascadia Mono", 8, QFont.Weight.Bold) if sid == "tactile" else QFont("Segoe UI Variable", 8, QFont.Weight.DemiBold))
         p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, str(self._slot_num))
 
         # Action buttons (Pin + Delete) at top-right
@@ -197,8 +240,8 @@ class _ClipboardItemCard(QWidget):
         content_left = rect.left() + 42
         content_right = rect.right() - 62
         content_w = max(40.0, content_right - content_left)
-        txt_primary = QColor(15, 23, 42, 242) if t.is_light else QColor(248, 250, 252, 242)
-        txt_muted = QColor(71, 85, 105, 205) if t.is_light else QColor(148, 163, 184, 195)
+        txt_primary = QColor(pal.text_primary)
+        txt_muted = QColor(pal.text_muted)
 
         if self.entry.kind == "image" and self._thumb is not None:
             thumb_rect = QRectF(content_left, rect.top() + 10, 112, rect.height() - 20)
@@ -278,14 +321,18 @@ class _ClipboardItemCard(QWidget):
             )
 
         # Border / active focus ring
-        if self._selected:
+        if sid == "tactile":
+            p.setPen(QPen(ring_q if self._selected else QColor(pal.border), 2.0 if self._selected else 1.4))
+        elif sid == "obsidian":
+            p.setPen(QPen(ring_q if self._selected else QColor(pal.border_hover if self._hover > 0.2 else pal.border), 1.3 if self._selected else 1.0))
+        elif self._selected:
             p.setPen(QPen(QColor(ring_q.red(), ring_q.green(), ring_q.blue(), 235), 2.0))
         elif t.is_light:
             p.setPen(QPen(QColor(15, 23, 42, int(34 + self._hover * 48)), 1.1))
         else:
             p.setPen(QPen(QColor(255, 255, 255, int(38 + self._hover * 52)), 1.1))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, 14, 14)
+        p.drawRoundedRect(rect, card_r, card_r)
 
 
 class ClipboardOverlay(QWidget):
@@ -297,6 +344,7 @@ class ClipboardOverlay(QWidget):
         super().__init__(None)
         self.manager = manager
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._glass_applied = False
         self._prev_hwnd: int = 0
         self._cards: List[_ClipboardItemCard] = []
@@ -378,53 +426,61 @@ class ClipboardOverlay(QWidget):
         self.hint_lbl.setText(tr("clip.hint"))
         self._refresh_list()
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = get_launcher_style(style_id).id
+        self.apply_theme(self._theme)
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         t = theme
+        sid = self._ui_style
+        pal = resolve_style_palette(sid, t)
+        self.logo_mark.set_ui_style(sid)
         self.logo_mark.apply_theme(t)
         self.title_lbl.setStyleSheet(
-            f'color: {t.text_primary}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 13px; font-weight: 700; letter-spacing: 2px;'
+            f'color: {pal.text_primary}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 13px; font-weight: 700; letter-spacing: 2px;'
         )
         self.count_lbl.setStyleSheet(
-            f'color: {t.accent}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 11px; font-weight: 600;'
+            f'color: {pal.accent}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 11px; font-weight: 600;'
         )
-        self.btn_clear.set_light_mode(t.is_light)
+        self.btn_clear.apply_theme(t)
+        self.btn_clear.set_ui_style(sid)
+        self.btn_clear.set_light_mode(pal.is_light)
+        inp_r = 6 if sid == "obsidian" else (8 if sid == "tactile" else 13)
+        inp_bw = "1.5px" if sid == "tactile" else "1px"
         self.search_input.setStyleSheet(
             f"""
             QLineEdit {{
-                background-color: {t.input_bg};
-                border: 1px solid {t.input_border};
-                border-radius: 13px;
+                background-color: {pal.input_bg};
+                border: {inp_bw} solid {pal.input_border};
+                border-radius: {inp_r}px;
                 padding: 8px 14px;
-                color: {t.text_primary};
+                color: {pal.text_primary};
                 font-family: "Segoe UI Variable", "Segoe UI";
                 font-size: 12px;
             }}
             QLineEdit:focus {{
-                background-color: {t.input_focus_bg};
-                border: 1px solid {t.input_focus_border};
+                background-color: {pal.input_focus_bg};
+                border: {inp_bw} solid {pal.input_focus_border};
             }}
             """
         )
-        sb_bg = "rgba(15, 23, 42, 0.08)" if t.is_light else "rgba(255, 255, 255, 0.08)"
-        sb_handle = "rgba(15, 23, 42, 0.28)" if t.is_light else "rgba(255, 255, 255, 0.45)"
-        sb_hover = "rgba(15, 23, 42, 0.48)" if t.is_light else "rgba(255, 255, 255, 0.70)"
         self.scroll.setStyleSheet(
             f"""
             QScrollArea {{ background: transparent; }}
             QScrollBar:vertical {{
-                background: {sb_bg};
+                background: {pal.sb_bg};
                 width: 10px;
                 margin: 2px;
                 border-radius: 5px;
             }}
             QScrollBar::handle:vertical {{
-                background: {sb_handle};
+                background: {pal.sb_handle};
                 border-radius: 5px;
                 min-height: 40px;
             }}
             QScrollBar::handle:vertical:hover {{
-                background: {sb_hover};
+                background: {pal.sb_hover};
             }}
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
@@ -434,12 +490,13 @@ class ClipboardOverlay(QWidget):
             """
         )
         self.hint_lbl.setStyleSheet(
-            f'color: {t.text_muted}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 10px;'
+            f'color: {pal.text_muted}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 10px;'
         )
         for card in self._cards:
+            card.set_ui_style(sid)
             card.set_theme(t)
         if self._glass_applied:
-            enable_windows_glass(int(self.winId()), tint_abgr=t.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), sid, t)
         self.update()
 
     def _step_fade(self, dt: float) -> bool:
@@ -480,6 +537,17 @@ class ClipboardOverlay(QWidget):
             y = max(avail.top() + 16, min(avail.bottom() - self.height() - 16, cursor.y() - 60))
             self.move(x, y)
 
+        if get_launcher_style(self._ui_style).instant_open:
+            self._alpha = 1.0
+            self._alpha_target = 1.0
+            self.setWindowOpacity(1.0)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            force_foreground_window(int(self.winId()))
+            self.search_input.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+            return
+
         self._alpha = 0.0
         self._alpha_target = 1.0
         self.setWindowOpacity(0.0)
@@ -493,6 +561,12 @@ class ClipboardOverlay(QWidget):
     def hide_overlay(self) -> None:
         if not self.isVisible() or self._hiding:
             return
+        if get_launcher_style(self._ui_style).instant_open:
+            self._alpha = 0.0
+            self._alpha_target = 0.0
+            self._hiding = False
+            self.hide()
+            return
         self._hiding = True
         self._alpha_target = 0.0
         CLOCK_144.add(self._step_fade)
@@ -501,7 +575,7 @@ class ClipboardOverlay(QWidget):
         super().showEvent(event)
         if not self._glass_applied:
             self._glass_applied = True
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -530,11 +604,12 @@ class ClipboardOverlay(QWidget):
                 filtered.append(e)
 
         if not filtered:
+            pal = resolve_style_palette(self._ui_style, self._theme)
             empty = QLabel(tr("clip.empty"))
             empty.setWordWrap(True)
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setStyleSheet(
-                f'color: {self._theme.text_muted}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 13px; padding: 48px 16px;'
+                f'color: {pal.text_muted}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 13px; padding: 48px 16px;'
             )
             self.list_layout.addWidget(empty)
             self.list_layout.addStretch()
@@ -542,7 +617,14 @@ class ClipboardOverlay(QWidget):
             return
 
         for idx, entry in enumerate(filtered):
-            card = _ClipboardItemCard(entry, slot_num=idx + 1, selected=(idx == 0), theme=self._theme, parent=self.list_host)
+            card = _ClipboardItemCard(
+                entry,
+                slot_num=idx + 1,
+                selected=(idx == 0),
+                theme=self._theme,
+                ui_style=self._ui_style,
+                parent=self.list_host,
+            )
             card.selected_for_paste.connect(self._paste_entry)
             card.pin_toggled.connect(self.manager.toggle_pin)
             card.delete_clicked.connect(self.manager.remove)
@@ -628,12 +710,60 @@ class ClipboardOverlay(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        sid = self._ui_style
+        t = self._theme
+        if sid == "obsidian":
+            pal = resolve_style_palette("obsidian", t)
+            rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, 6, 6)
+            p.setClipPath(clip)
+            grad = QLinearGradient(0, 0, 0, self.height())
+            grad.setColorAt(0.0, QColor(pal.window_bg))
+            grad.setColorAt(1.0, QColor(pal.window_bg_bot))
+            p.fillRect(rect, grad)
+            p.fillRect(QRectF(0, 0, self.width(), 54), QColor(pal.header_bg))
+            p.setPen(QPen(QColor(pal.divider), 1.0))
+            p.drawLine(QPointF(0, 54), QPointF(self.width(), 54))
+            p.setClipping(False)
+            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, 6, 6)
+            return
+
+        if sid == "tactile":
+            pal = resolve_style_palette("tactile", t)
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            clip = QPainterPath()
+            clip.addRoundedRect(rect, 10, 10)
+            p.setClipPath(clip)
+            grad = QLinearGradient(0, 0, 0, self.height())
+            grad.setColorAt(0.0, QColor(pal.window_bg))
+            grad.setColorAt(1.0, QColor(pal.window_bg_bot))
+            p.fillRect(rect, grad)
+            p.fillRect(QRectF(0, 0, self.width(), 56), QColor(pal.header_bg))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(pal.dot_color))
+            y = 70
+            while y < self.height() - 8:
+                x = 16
+                while x < self.width() - 8:
+                    p.drawEllipse(QPointF(float(x), float(y)), 0.95, 0.95)
+                    x += 16
+                y += 16
+            p.setPen(QPen(QColor(pal.divider), 1.5))
+            p.drawLine(QPointF(0, 56), QPointF(self.width(), 56))
+            p.setClipping(False)
+            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, 10, 10)
+            return
+
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
         clip = QPainterPath()
         clip.addRoundedRect(rect, 16, 16)
         p.setClipPath(clip)
 
-        t = self._theme
         alpha_top = 225 if t.is_light else 88
         alpha_bot = 238 if t.is_light else 118
         base_grad = QLinearGradient(0, 0, 0, self.height())

@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
 )
 
 APP_NAME = "AURA Launcher"
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.5"
 APP_EXE = "AuraLauncher.exe"
 PUBLISHER = "AURA Launcher"
 UNINSTALL_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AuraLauncher"

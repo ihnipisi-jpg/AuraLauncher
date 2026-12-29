@@ -25,7 +25,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='AuraLauncher_Setup_0.9.0',
+    name='AuraLauncher_Setup_0.9.5',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

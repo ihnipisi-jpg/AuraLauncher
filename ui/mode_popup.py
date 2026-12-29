@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
@@ -19,25 +19,23 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from core.mode_switcher import (
-    MODE_GAMING,
     MODE_NORMAL,
-    MODE_SUPER_GAMING,
+    POWER_HIGH,
+    POWER_ULTIMATE,
+    ModeProfile,
+    build_default_modes,
 )
 from i18n import tr
+from launcher_styles import get_launcher_style, resolve_style_palette
 from themes import ThemeSpec, get_theme
-from ui.widgets import AuraLogoWidget, CLOCK_144, _damp
-from ui.win_glass import enable_windows_glass, force_foreground_window
-
-_MODE_ITEMS = (
-    (MODE_NORMAL, "#3b82f6"),
-    (MODE_GAMING, "#22c55e"),
-    (MODE_SUPER_GAMING, "#ef4444"),
-)
+from ui.widgets import AuraLogoWidget, CLOCK_144, GlassButton, _damp
+from ui.win_glass import apply_window_backdrop, force_foreground_window
 
 
 class _ModeRowButton(QPushButton):
@@ -54,6 +52,7 @@ class _ModeRowButton(QPushButton):
         self.dot_color = dot_color
         self._active = False
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._light = False
 
         self._hover = 0.0
@@ -109,9 +108,14 @@ class _ModeRowButton(QPushButton):
 
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
-        self._light = theme.is_light
+        pal = resolve_style_palette(self._ui_style, theme)
+        self._light = pal.is_light
         self._refresh_style()
         self.update()
+
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
+        self.apply_theme(self._theme)
 
     def set_light_mode(self, light: bool) -> None:
         self._light = light
@@ -119,13 +123,17 @@ class _ModeRowButton(QPushButton):
         self.update()
 
     def _refresh_style(self) -> None:
-        if self._light:
-            title_c = "#0f172a"
-            sub_c = "rgba(15, 23, 42, 0.62)"
-        else:
-            title_c = "#f8fafc"
-            sub_c = "rgba(226, 232, 240, 0.64)"
-        self.setStyleSheet("QPushButton { background: transparent; border: none; }")
+        pal = resolve_style_palette(self._ui_style, self._theme)
+        title_c = pal.text_primary
+        sub_c = pal.text_muted
+        # Compact elision when subtitle is long so text never clips harshly
+        sub_c = self._sub_lbl.fontMetrics().elidedText(
+            self._sub_lbl.text(),
+            Qt.TextElideMode.ElideRight,
+            max(120, self.width() - 88),
+        )
+        if sub_c != self._sub_lbl.text():
+            self._sub_lbl.setToolTip(self._sub_lbl.text())
         self._title_lbl.setStyleSheet(
             f'color: {title_c}; font-family: "Segoe UI Variable", "Segoe UI"; '
             f"font-size: 13px; font-weight: 600; background: transparent;"
@@ -195,6 +203,42 @@ class _ModeRowButton(QPushButton):
 
         rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
         dot_q = QColor(self.dot_color)
+        if self._ui_style == "obsidian":
+            pal = resolve_style_palette("obsidian", self._theme)
+            bg = QColor(pal.surface_selected if self._active else (pal.surface_hover if self._hover > 0.2 else pal.surface_bg))
+            bd = dot_q if self._active else QColor(pal.border_hover if self._hover > 0.2 else pal.border)
+            p.setPen(QPen(bd, 1.2 if self._active else 1.0))
+            p.setBrush(bg)
+            p.drawRoundedRect(rect, 6.0, 6.0)
+            if self._active:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(dot_q)
+                p.drawRect(QRectF(rect.left() + 1.0, rect.top() + 8.0, 2.5, rect.height() - 16.0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(dot_q)
+            p.drawEllipse(QPointF(19.0, self.height() * 0.5), 4.6, 4.6)
+            return
+
+        if self._ui_style == "tactile":
+            pal = resolve_style_palette("tactile", self._theme)
+            pressed = self._press > 0.35
+            dx = 1.5 if pressed else 0.0
+            dy = 2.0 if pressed else 0.0
+            face = QRectF(1.0 + dx, 1.0 + dy, self.width() - 4.0, self.height() - 4.5)
+            if not pressed:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(pal.ink_shadow))
+                p.drawRoundedRect(face.translated(2.0, 2.5), 8.0, 8.0)
+            bg = QColor(pal.surface_hover if (self._active or self._hover > 0.2) else pal.surface_bg)
+            bd = dot_q if self._active else QColor(pal.border)
+            p.setPen(QPen(bd, 2.0 if self._active else 1.4))
+            p.setBrush(bg)
+            p.drawRoundedRect(face, 8.0, 8.0)
+            p.setPen(QPen(QColor(pal.border), 0.9))
+            p.setBrush(dot_q)
+            p.drawEllipse(QPointF(19.0 + dx, self.height() * 0.5 + dy), 4.6, 4.6)
+            return
+
         theme_accent = QColor(self._theme.accent)
 
         if self._light:
@@ -216,7 +260,6 @@ class _ModeRowButton(QPushButton):
         p.setBrush(bg_col)
         p.drawRoundedRect(rect, 12.0, 12.0)
 
-        # Subtle hover glow tint aligned with theme accent
         if self._hover > 0.01:
             tint = QLinearGradient(rect.topLeft(), rect.bottomRight())
             tint.setColorAt(0.0, QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), int(28 * self._hover)))
@@ -225,7 +268,6 @@ class _ModeRowButton(QPushButton):
             p.setBrush(tint)
             p.drawRoundedRect(rect, 12.0, 12.0)
 
-        # Mode color dot with breathing halo when active
         dot_c = QPointF(19.0, self.height() * 0.5)
         if self._active:
             pulse = 0.5 + 0.5 * math.sin(self._pulse_phase)
@@ -246,12 +288,21 @@ class ModeCornerPopup(QWidget):
     """Compact glass popup in the bottom-right corner for quick mode switching."""
 
     mode_selected = pyqtSignal(str)
+    edit_modes_requested = pyqtSignal()
 
-    def __init__(self, theme: Optional[ThemeSpec] = None, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        theme: Optional[ThemeSpec] = None,
+        modes: Optional[List[ModeProfile]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._theme: ThemeSpec = theme or get_theme("violet")
+        self._ui_style: str = "glass"
         self._glass_applied = False
         self._buttons: Dict[str, _ModeRowButton] = {}
+        self._modes: List[ModeProfile] = list(modes) if modes is not None else build_default_modes()
+        self._active_mode_id: str = self._modes[0].id if self._modes else MODE_NORMAL
         self._open_anim = 0.0
         self._target_pos = QPoint()
 
@@ -262,63 +313,122 @@ class ModeCornerPopup(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedWidth(308)
+        self.setFixedWidth(346)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 14)
         layout.setSpacing(8)
 
         header = QHBoxLayout()
-        header.setContentsMargins(4, 0, 4, 2)
+        header.setContentsMargins(4, 0, 2, 2)
         header.setSpacing(8)
         self._logo = AuraLogoWidget(size=18, theme=self._theme, glow=False, parent=self)
         header.addWidget(self._logo)
         self._header_lbl = QLabel(tr("mode.popup_header"))
         header.addWidget(self._header_lbl)
         header.addStretch()
+
+        self._edit_btn = GlassButton("⚙", radius=8, font_size=11, pad_x=0, pad_y=0)
+        self._edit_btn.setFixedSize(26, 26)
+        self._edit_btn.setToolTip(tr("mode.edit_tt"))
+        self._edit_btn.clicked.connect(self._on_edit_clicked)
+        header.addWidget(self._edit_btn)
         layout.addLayout(header)
 
-        for mode_id, dot_color in _MODE_ITEMS:
-            btn = _ModeRowButton(
-                mode_id,
-                tr(f"mode.{mode_id}"),
-                tr(f"mode.{mode_id}.sub"),
-                dot_color,
-                self,
-            )
-            btn.clicked.connect(lambda _checked=False, m=mode_id: self._on_pick(m))
-            layout.addWidget(btn)
-            self._buttons[mode_id] = btn
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
-        self.adjustSize()
+        self._list_host = QWidget()
+        self._list_host.setStyleSheet("background: transparent;")
+        self._list_layout = QVBoxLayout(self._list_host)
+        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setSpacing(8)
+        self._scroll.setWidget(self._list_host)
+        layout.addWidget(self._scroll)
+
+        self.set_modes(self._modes, self._active_mode_id)
         self.apply_theme(self._theme)
+
+    def _on_edit_clicked(self) -> None:
+        self.hide()
+        self.edit_modes_requested.emit()
 
     def _on_pick(self, mode_id: str) -> None:
         self.set_active_mode(mode_id)
         self.mode_selected.emit(mode_id)
         self.hide()
 
+    def set_modes(self, modes: List[ModeProfile], active_mode_id: Optional[str] = None) -> None:
+        self._modes = [m.clone() for m in modes] if modes else build_default_modes()
+        if active_mode_id is not None:
+            self._active_mode_id = active_mode_id
+        elif self._modes and not any(m.id == self._active_mode_id for m in self._modes):
+            self._active_mode_id = self._modes[0].id
+
+        while self._list_layout.count():
+            child = self._list_layout.takeAt(0)
+            if child and child.widget():
+                child.widget().deleteLater()
+        self._buttons.clear()
+
+        for prof in self._modes:
+            btn = _ModeRowButton(
+                prof.id,
+                prof.display_name(),
+                prof.auto_subtitle(),
+                prof.color,
+                self._list_host,
+            )
+            btn.apply_ui_style(self._ui_style)
+            btn.apply_theme(self._theme)
+            btn.set_active(prof.id == self._active_mode_id)
+            btn.clicked.connect(lambda _checked=False, m=prof.id: self._on_pick(m))
+            self._list_layout.addWidget(btn)
+            self._buttons[prof.id] = btn
+
+        count = len(self._modes)
+        desired_h = min(330, max(54, count * 54 + max(0, count - 1) * 8))
+        self._scroll.setFixedHeight(desired_h)
+        self.adjustSize()
+
     def apply_language(self) -> None:
         self.setWindowTitle(tr("mode.popup_title"))
         self._header_lbl.setText(tr("mode.popup_header"))
-        for mode_id, btn in self._buttons.items():
-            btn.set_texts(tr(f"mode.{mode_id}"), tr(f"mode.{mode_id}.sub"))
+        self._edit_btn.setToolTip(tr("mode.edit_tt"))
+        for prof in self._modes:
+            btn = self._buttons.get(prof.id)
+            if btn is not None:
+                btn.set_texts(prof.display_name(), prof.auto_subtitle())
 
     def set_active_mode(self, mode_id: str) -> None:
+        self._active_mode_id = mode_id
         for mid, btn in self._buttons.items():
             btn.set_active(mid == mode_id)
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = get_launcher_style(style_id).id
+        self.apply_theme(self._theme)
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
+        pal = resolve_style_palette(self._ui_style, theme)
+        self._logo.set_ui_style(self._ui_style)
         self._logo.apply_theme(theme)
+        self._edit_btn.apply_theme(theme)
+        self._edit_btn.set_ui_style(self._ui_style)
+        self._edit_btn.set_light_mode(pal.is_light)
         self._header_lbl.setStyleSheet(
-            f'color: {theme.text_primary}; font-family: "Segoe UI Variable", "Segoe UI"; '
+            f'color: {pal.text_primary}; font-family: "Segoe UI Variable", "Segoe UI"; '
             f"font-size: 13px; font-weight: 700; letter-spacing: 0.4px; background: transparent;"
         )
         for btn in self._buttons.values():
+            btn.apply_ui_style(self._ui_style)
             btn.apply_theme(theme)
         if self._glass_applied:
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
         self.update()
 
     def _position_bottom_right(self) -> QPoint:
@@ -348,6 +458,15 @@ class ModeCornerPopup(QWidget):
         self.set_active_mode(current_mode)
         self.adjustSize()
         self._target_pos = self._position_bottom_right()
+        if get_launcher_style(self._ui_style).instant_open:
+            self._open_anim = 1.0
+            self.setWindowOpacity(1.0)
+            self.move(self._target_pos)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+            force_foreground_window(int(self.winId()))
+            return
         self._open_anim = 0.0
         self.setWindowOpacity(0.0)
         self.move(self._target_pos.x(), self._target_pos.y() + 14)
@@ -361,7 +480,7 @@ class ModeCornerPopup(QWidget):
         super().showEvent(event)
         if not self._glass_applied:
             self._glass_applied = True
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
 
     def hideEvent(self, event) -> None:
         CLOCK_144.remove(self._step_open)
@@ -383,6 +502,23 @@ class ModeCornerPopup(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        t = self._theme
+        if self._ui_style == "obsidian":
+            pal = resolve_style_palette("obsidian", t)
+            rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.setBrush(QColor(pal.window_bg))
+            p.drawRoundedRect(rect, 6, 6)
+            return
+
+        if self._ui_style == "tactile":
+            pal = resolve_style_palette("tactile", t)
+            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.setBrush(QColor(pal.window_bg))
+            p.drawRoundedRect(rect, 10, 10)
+            return
+
         rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         radius = 12
 
@@ -390,7 +526,6 @@ class ModeCornerPopup(QWidget):
         clip.addRoundedRect(rect, radius, radius)
         p.setClipPath(clip)
 
-        t = self._theme
         alpha_top = 232 if t.is_light else 210
         alpha_bot = 242 if t.is_light else 230
         grad = QLinearGradient(0, 0, 0, self.height())
@@ -410,11 +545,14 @@ class ModeSwitchHudToast(QWidget):
     def __init__(self, theme: Optional[ThemeSpec] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._theme: ThemeSpec = theme or get_theme("violet")
+        self._ui_style: str = "glass"
         self._glass_applied = False
         self._mode_id = MODE_NORMAL
         self._title = tr("mode.hud_title", title=tr("mode.normal"))
         self._subtitle = tr("mode.normal.sub")
         self._dot_color = QColor("#3b82f6")
+        self._glyph = "●"
+        self._should_pulse = False
 
         self._anim = 0.0
         self._anim_target = 0.0
@@ -435,17 +573,17 @@ class ModeSwitchHudToast(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._begin_hide)
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = get_launcher_style(style_id).id
+        if self._glass_applied and self.isVisible():
+            apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
+        self.update()
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         if self._glass_applied and self.isVisible():
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
         self.update()
-
-    def _mode_meta(self, mode_id: str) -> tuple[str, str, str]:
-        for mid, color in _MODE_ITEMS:
-            if mid == mode_id:
-                return tr(f"mode.{mid}"), tr(f"mode.{mid}.sub"), color
-        return tr("mode.normal"), tr("mode.normal.sub"), "#3b82f6"
 
     def _compute_anchor(self) -> QPoint:
         screen = QApplication.primaryScreen()
@@ -454,12 +592,17 @@ class ModeSwitchHudToast(QWidget):
         avail = screen.availableGeometry()
         return QPoint(avail.right() - self.width() - 16, avail.bottom() - self.height() - 16)
 
-    def show_mode(self, mode_id: str, status_text: str = "") -> None:
-        title, default_sub, dot_hex = self._mode_meta(mode_id)
-        self._mode_id = mode_id
-        self._title = tr("mode.hud_title", title=title)
-        self._subtitle = status_text.strip() or default_sub
-        self._dot_color = QColor(dot_hex)
+    def show_mode(self, profile: ModeProfile, status_text: str = "") -> None:
+        self._mode_id = profile.id
+        self._title = tr("mode.hud_title", title=profile.display_name())
+        self._subtitle = status_text.strip() or profile.auto_subtitle()
+        self._dot_color = QColor(profile.color)
+        self._glyph = profile.icon or "●"
+        self._should_pulse = bool(
+            profile.close_processes
+            or profile.launch_apps
+            or profile.power_plan in (POWER_HIGH, POWER_ULTIMATE)
+        )
 
         self._base_pos = self._compute_anchor()
         if not self.isVisible():
@@ -469,7 +612,7 @@ class ModeSwitchHudToast(QWidget):
             self.show()
             if not self._glass_applied:
                 self._glass_applied = True
-                enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+                apply_window_backdrop(int(self.winId()), self._ui_style, self._theme)
         self.raise_()
         self._anim_target = 1.0
         self._pulse_phase = 0.0
@@ -484,7 +627,7 @@ class ModeSwitchHudToast(QWidget):
     def _step(self, dt: float) -> bool:
         speed = 15.0 if self._anim_target > 0.5 else 12.0
         self._anim = _damp(self._anim, self._anim_target, speed, dt)
-        self._pulse_phase = (self._pulse_phase + dt * (5.2 if self._mode_id == MODE_SUPER_GAMING else 3.6)) % math.tau
+        self._pulse_phase = (self._pulse_phase + dt * (5.0 if self._should_pulse else 3.2)) % math.tau
 
         self.setWindowOpacity(max(0.0, min(1.0, self._anim)))
         offset_x = int(round((1.0 - self._anim) * 28.0))
@@ -508,31 +651,39 @@ class ModeSwitchHudToast(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         t = self._theme
-        accent = QColor(t.accent)
+        pal = resolve_style_palette(self._ui_style, t)
+        accent = QColor(pal.accent)
         rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
 
-        # Glass background
-        grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        if t.is_light:
-            grad.setColorAt(0.0, QColor(*t.bg_top, 236))
-            grad.setColorAt(1.0, QColor(*t.bg_bot, 244))
+        if self._ui_style == "obsidian":
+            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(QColor(pal.border_hover), 1.0))
+            p.drawRoundedRect(rect, 6.0, 6.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._dot_color)
+            p.drawRect(QRectF(rect.left() + 1.0, rect.top() + 8.0, 3.0, rect.height() - 16.0))
+        elif self._ui_style == "tactile":
+            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.drawRoundedRect(rect, 9.0, 9.0)
         else:
-            grad.setColorAt(0.0, QColor(*t.bg_top, 222))
-            grad.setColorAt(1.0, QColor(*t.bg_bot, 236))
-        p.setBrush(grad)
+            grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
+            if t.is_light:
+                grad.setColorAt(0.0, QColor(*t.bg_top, 236))
+                grad.setColorAt(1.0, QColor(*t.bg_bot, 244))
+            else:
+                grad.setColorAt(0.0, QColor(*t.bg_top, 222))
+                grad.setColorAt(1.0, QColor(*t.bg_bot, 236))
+            p.setBrush(grad)
+            border_grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            border_grad.setColorAt(0.0, QColor(self._dot_color.red(), self._dot_color.green(), self._dot_color.blue(), 220))
+            border_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 135))
+            p.setPen(QPen(QBrush(border_grad), 1.4))
+            p.drawRoundedRect(rect, 14.0, 14.0)
 
-        # Themed border tinted with mode accent
-        border_grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        border_grad.setColorAt(0.0, QColor(self._dot_color.red(), self._dot_color.green(), self._dot_color.blue(), 220))
-        border_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 135))
-        p.setPen(QPen(QBrush(border_grad), 1.4))
-        p.drawRoundedRect(rect, 14.0, 14.0)
-
-        # Left animated mode icon badge
         icon_c = QPointF(36.0, self.height() * 0.5)
         pulse = 0.5 + 0.5 * math.sin(self._pulse_phase)
-        if self._mode_id in (MODE_GAMING, MODE_SUPER_GAMING):
-            # Expanding boost pulse ring for Gaming / Super Gaming
+        if self._should_pulse:
             ring_r = 16.0 + pulse * 8.0
             p.setPen(QPen(QColor(self._dot_color.red(), self._dot_color.green(), self._dot_color.blue(), int(165 * (1.0 - pulse * 0.65))), 1.8))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -548,14 +699,11 @@ class ModeSwitchHudToast(QWidget):
         p.setBrush(QColor(self._dot_color.red(), self._dot_color.green(), self._dot_color.blue(), 230))
         p.drawEllipse(icon_c, 13.0, 13.0)
 
-        # Mode glyph inside badge
         p.setPen(QColor(255, 255, 255, 248))
-        p.setFont(QFont("Segoe UI Symbol", 11, QFont.Weight.Bold))
-        glyph = "⚡" if self._mode_id == MODE_SUPER_GAMING else ("▶" if self._mode_id == MODE_GAMING else "●")
-        p.drawText(QRectF(icon_c.x() - 13, icon_c.y() - 13, 26, 26), Qt.AlignmentFlag.AlignCenter, glyph)
+        p.setFont(QFont("Segoe UI Emoji", 10, QFont.Weight.Bold))
+        p.drawText(QRectF(icon_c.x() - 13, icon_c.y() - 13, 26, 26), Qt.AlignmentFlag.AlignCenter, self._glyph)
 
-        # Title + status subtitle
-        p.setPen(QColor(t.text_primary))
+        p.setPen(QColor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 12, QFont.Weight.DemiBold))
         p.drawText(
             QRectF(66.0, 15.0, self.width() - 80.0, 24.0),
@@ -563,8 +711,7 @@ class ModeSwitchHudToast(QWidget):
             self._title,
         )
 
-        sub_color = QColor("#475569") if t.is_light else QColor(226, 232, 240, 205)
-        p.setPen(sub_color)
+        p.setPen(QColor(pal.text_muted))
         p.setFont(QFont("Segoe UI Variable", 9))
         elided_sub = p.fontMetrics().elidedText(self._subtitle, Qt.TextElideMode.ElideRight, self.width() - 80)
         p.drawText(

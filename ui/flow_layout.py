@@ -21,6 +21,11 @@ class FlowLayout(QLayout):
     def verticalSpacing(self) -> int:
         return self._v_space
 
+    def set_spacing(self, h_spacing: int, v_spacing: int) -> None:
+        self._h_space = int(h_spacing)
+        self._v_space = int(v_spacing)
+        self.invalidate()
+
     def count(self) -> int:
         return len(self._items)
 

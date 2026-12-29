@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
 
 from ai_assistant import ask_gemini, generate_screenshot_questions
 from i18n import get_short_language_name, tr
+from launcher_styles import resolve_style_palette
 from ocr_translate import recognize_text_windows_ocr, translate_to_russian
 from themes import ThemeSpec, get_theme
 from ui.flow_layout import FlowLayout
@@ -369,6 +370,7 @@ class _AiAssistantPopup(QWidget):
         self._expanded = False
         self._answer_text = ""
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._chip_buttons: list[GlassButton] = []
         self._reveal_chunks: list[str] = []
         self._reveal_idx: int = 0
@@ -483,35 +485,49 @@ class _AiAssistantPopup(QWidget):
         self.apply_theme(self._theme)
         self.collapse()
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
+        self.apply_theme(self._theme)
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         t = theme
-        accent_color = QColor(t.swatch if not t.is_light else "#4f46e5")
+        sid = self._ui_style
+        pal = resolve_style_palette(sid, t)
+        accent_color = QColor(t.swatch if (sid == "glass" and not t.is_light) else ("#4f46e5" if sid == "glass" else pal.accent))
+        self._pill_btn.apply_theme(t)
+        self._pill_btn.set_ui_style(sid)
         self._pill_btn.set_accent(accent_color)
+        self.send_btn.apply_theme(t)
+        self.send_btn.set_ui_style(sid)
         self.send_btn.set_accent(accent_color)
+        inp_r = 6 if sid == "obsidian" else (8 if sid == "tactile" else 12)
+        inp_bw = "1.5px" if sid == "tactile" else "1px"
         self.prompt_input.setStyleSheet(
             f"""
             QLineEdit {{
-                background-color: {t.input_bg};
-                border: 1px solid {t.input_border};
-                border-radius: 12px;
+                background-color: {pal.input_bg};
+                border: {inp_bw} solid {pal.input_border};
+                border-radius: {inp_r}px;
                 padding: 7px 12px;
-                color: {t.text_primary};
+                color: {pal.text_primary};
                 font-family: {EMOJI_FONT_FAMILY};
                 font-size: 13px;
             }}
             QLineEdit:focus {{
-                border: 1px solid {t.input_focus_border};
-                background-color: {t.input_focus_bg};
+                border: {inp_bw} solid {pal.input_focus_border};
+                background-color: {pal.input_focus_bg};
             }}
             """
         )
         self.answer_lbl.setStyleSheet(
-            f'color: {t.text_primary}; font-family: {EMOJI_FONT_FAMILY}; font-size: 13px; font-weight: 400;'
+            f'color: {pal.text_primary}; font-family: {EMOJI_FONT_FAMILY}; font-size: 13px; font-weight: 400;'
         )
         self._shimmer.apply_theme(t)
         for b in self._chip_buttons:
-            b.set_light_mode(t.is_light)
+            b.apply_theme(t)
+            b.set_ui_style(sid)
+            b.set_light_mode(pal.is_light)
         self.update()
 
     def is_expanded(self) -> bool:
@@ -530,9 +546,12 @@ class _AiAssistantPopup(QWidget):
             if child and child.widget():
                 child.widget().deleteLater()
         self._chip_buttons.clear()
+        pal = resolve_style_palette(self._ui_style, self._theme)
         for q in questions[:5]:
             btn = GlassButton(q, radius=10, font_size=9, pad_x=10, pad_y=5)
-            btn.set_light_mode(self._theme.is_light)
+            btn.apply_theme(self._theme)
+            btn.set_ui_style(self._ui_style)
+            btn.set_light_mode(pal.is_light)
             btn.clicked.connect(lambda _checked=False, text=q: self._emit_chip(text))
             self._chips_layout.addWidget(btn)
             self._chip_buttons.append(btn)
@@ -671,10 +690,21 @@ class _AiAssistantPopup(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        border_q = QColor(t.accent)
-        p.setPen(QPen(QColor(border_q.red(), border_q.green(), border_q.blue(), 190), 1.3))
-        p.setBrush(QColor(*t.bg_top, 244 if t.is_light else 240))
-        p.drawRoundedRect(rect, 15, 15)
+        if self._ui_style == "obsidian":
+            pal = resolve_style_palette("obsidian", t)
+            p.setPen(QPen(QColor(pal.accent), 1.1))
+            p.setBrush(QColor(pal.window_bg))
+            p.drawRoundedRect(rect, 7, 7)
+        elif self._ui_style == "tactile":
+            pal = resolve_style_palette("tactile", t)
+            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.setBrush(QColor(pal.window_bg))
+            p.drawRoundedRect(rect, 10, 10)
+        else:
+            border_q = QColor(t.accent)
+            p.setPen(QPen(QColor(border_q.red(), border_q.green(), border_q.blue(), 190), 1.3))
+            p.setBrush(QColor(*t.bg_top, 244 if t.is_light else 240))
+            p.drawRoundedRect(rect, 15, 15)
 
 
 class _HistoryDrawerFrame(QWidget):
@@ -716,10 +746,12 @@ class _TranslationPopup(QWidget):
         self.setMaximumWidth(1440)
         self.setMaximumHeight(1040)
         self._translated_text = ""
+        self._original_text = ""
         self._reply_translated_text = ""
         self._target_lang = "en"
         self._reply_worker: Optional[_ReplyTranslateWorker] = None
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._flash_t: float = 1.0
         self._history: list[tuple[str, str]] = []
         self._history_open: bool = False
@@ -763,7 +795,18 @@ class _TranslationPopup(QWidget):
         self.reply_btn.hide()
         header.addWidget(self.reply_btn)
 
+        self.copy_orig_btn = _CopyFeedbackButton(
+            label=tr("tr.copy_orig"),
+            copied_label=tr("tr.copied"),
+            parent=self,
+        )
+        self.copy_orig_btn.setToolTip(tr("tr.copy_orig_tt"))
+        self.copy_orig_btn.clicked.connect(self._copy_original_text)
+        self.copy_orig_btn.hide()
+        header.addWidget(self.copy_orig_btn)
+
         self.copy_btn = _CopyFeedbackButton(parent=self)
+        self.copy_btn.setToolTip(tr("tr.copy_tt"))
         self.copy_btn.clicked.connect(self._copy_text)
         self.copy_btn.hide()
         header.addWidget(self.copy_btn)
@@ -920,7 +963,10 @@ class _TranslationPopup(QWidget):
         self.history_btn.setToolTip(tr("tr.history_tt"))
         self.reply_btn.setText(tr("tr.reply_btn"))
         self.reply_btn.setToolTip(tr("tr.reply_tt"))
+        self.copy_orig_btn.set_labels(tr("tr.copy_orig"), tr("tr.copied"))
+        self.copy_orig_btn.setToolTip(tr("tr.copy_orig_tt"))
         self.copy_btn.set_labels(tr("tr.copy"), tr("tr.copied"))
+        self.copy_btn.setToolTip(tr("tr.copy_tt"))
         self.reply_copy_btn.set_labels(tr("tr.copy"), tr("tr.copied"))
         self.reply_input.setPlaceholderText(tr("tr.reply_ph"))
         self.reply_swap_btn.setToolTip(tr("tr.reply_swap_tt"))
@@ -932,71 +978,109 @@ class _TranslationPopup(QWidget):
         self.hint_lbl.setText(tr("tr.hint"))
         self._refresh_history_ui()
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
+        self.apply_theme(self._theme)
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         t = theme
-        accent_hex = t.swatch if not t.is_light else "#4f46e5"
+        sid = self._ui_style
+        pal = resolve_style_palette(sid, t)
+        accent_hex = pal.accent if sid != "glass" else (t.swatch if not t.is_light else "#4f46e5")
+        inp_r = 6 if sid == "obsidian" else (8 if sid == "tactile" else 10)
+        inp_bw = "1.5px" if sid == "tactile" else "1px"
+        self.logo_mark.set_ui_style(sid)
         self.logo_mark.apply_theme(t)
         self.title_lbl.setStyleSheet(
-            f'color: {t.accent}; font-family: {EMOJI_FONT_FAMILY}; font-size: 13px; font-weight: 600;'
+            f'color: {pal.accent}; font-family: {EMOJI_FONT_FAMILY}; font-size: 13px; font-weight: 600;'
         )
         self.result_lbl.setStyleSheet(
-            f'color: {t.text_primary}; font-family: {EMOJI_FONT_FAMILY}; font-size: 15px; font-weight: 500;'
+            f'color: {pal.text_primary}; font-family: {EMOJI_FONT_FAMILY}; font-size: 15px; font-weight: 500;'
         )
         self.orig_lbl.setStyleSheet(
-            f'color: {t.text_muted}; font-family: {EMOJI_FONT_FAMILY}; font-size: 12px;'
+            f'color: {pal.text_muted}; font-family: {EMOJI_FONT_FAMILY}; font-size: 12px;'
         )
         self.hint_lbl.setStyleSheet(
-            f'color: {t.text_muted}; font-family: {EMOJI_FONT_FAMILY}; font-size: 10px;'
+            f'color: {pal.text_muted}; font-family: {EMOJI_FONT_FAMILY}; font-size: 10px;'
         )
         self.reply_input.setStyleSheet(
             f"""
             QLineEdit {{
-                background-color: {t.input_bg};
-                border: 1px solid {t.input_border};
-                border-radius: 10px;
+                background-color: {pal.input_bg};
+                border: {inp_bw} solid {pal.input_border};
+                border-radius: {inp_r}px;
                 padding: 4px 12px;
-                color: {t.text_primary};
+                color: {pal.text_primary};
                 font-family: {EMOJI_FONT_FAMILY};
                 font-size: 13px;
             }}
             QLineEdit:focus {{
-                border: 1px solid {t.input_focus_border};
-                background-color: {t.input_focus_bg};
+                border: {inp_bw} solid {pal.input_focus_border};
+                background-color: {pal.input_focus_bg};
             }}
             """
         )
+        self.target_lang_combo.set_ui_style(sid)
         self.target_lang_combo.apply_theme(t)
+        self.reply_lang_combo.set_ui_style(sid)
         self.reply_lang_combo.apply_theme(t)
-        self.reply_result_lbl.setStyleSheet(
-            f'color: {t.text_primary}; font-family: {EMOJI_FONT_FAMILY}; font-size: 13px; font-weight: 500;'
+        self.scroll.setStyleSheet(
+            f"""
+            QScrollArea {{ background: transparent; }}
+            QScrollBar:vertical {{
+                background: {pal.sb_bg};
+                width: 8px;
+                margin: 2px;
+                border-radius: 4px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {pal.sb_handle};
+                border-radius: 4px;
+                min-height: 28px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {pal.sb_hover};
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                background: transparent;
+                height: 0px;
+            }}
+            """
         )
-        self.history_btn.set_light_mode(t.is_light)
-        self.reply_btn.set_light_mode(t.is_light)
-        self.reply_swap_btn.set_light_mode(t.is_light)
-        self.copy_btn.set_light_mode(t.is_light)
-        self.reply_copy_btn.set_light_mode(t.is_light)
+        self.reply_result_lbl.setStyleSheet(
+            f'color: {pal.text_primary}; font-family: {EMOJI_FONT_FAMILY}; font-size: 13px; font-weight: 500;'
+        )
+        for btn in (self.history_btn, self.reply_btn, self.reply_swap_btn, self.copy_orig_btn, self.copy_btn, self.reply_copy_btn, self._history_clear_btn):
+            btn.apply_theme(t)
+            btn.set_ui_style(sid)
+            btn.set_light_mode(pal.is_light)
+        self.reply_send_btn.apply_theme(t)
+        self.reply_send_btn.set_ui_style(sid)
         self.reply_send_btn.set_accent(QColor(accent_hex))
         self._history_drawer.apply_theme(t)
         self._history_title_lbl.setStyleSheet(
-            f'color: {t.accent}; font-family: {EMOJI_FONT_FAMILY}; font-size: 11px; font-weight: 600;'
+            f'color: {pal.accent}; font-family: {EMOJI_FONT_FAMILY}; font-size: 11px; font-weight: 600;'
         )
         self._history_empty_lbl.setStyleSheet(
-            f'color: {t.text_muted}; font-family: {EMOJI_FONT_FAMILY}; font-size: 12px; padding: 6px 0;'
+            f'color: {pal.text_muted}; font-family: {EMOJI_FONT_FAMILY}; font-size: 12px; padding: 6px 0;'
         )
-        self._history_clear_btn.set_light_mode(t.is_light)
-        row_bg = "rgba(15, 23, 42, 0.05)" if t.is_light else "rgba(255, 255, 255, 0.06)"
-        row_border = "rgba(15, 23, 42, 0.10)" if t.is_light else "rgba(255, 255, 255, 0.10)"
+        row_bg = pal.surface_bg if sid != "glass" else ("rgba(15, 23, 42, 0.05)" if t.is_light else "rgba(255, 255, 255, 0.06)")
+        row_border = pal.border if sid != "glass" else ("rgba(15, 23, 42, 0.10)" if t.is_light else "rgba(255, 255, 255, 0.10)")
+        row_r = 6 if sid == "obsidian" else (8 if sid == "tactile" else 9)
         for row_w, lbl in self._history_row_widgets:
             row_w.setStyleSheet(
-                f"QWidget {{ background-color: {row_bg}; border: 1px solid {row_border}; border-radius: 9px; }}"
+                f"QWidget {{ background-color: {row_bg}; border: 1px solid {row_border}; border-radius: {row_r}px; }}"
             )
             lbl.setStyleSheet(
-                f'color: {t.text_primary}; background: transparent; border: none; '
+                f'color: {pal.text_primary}; background: transparent; border: none; '
                 f'font-family: {EMOJI_FONT_FAMILY}; font-size: 12px; font-weight: 400;'
             )
         for cbtn in self._history_copy_btns:
-            cbtn.set_light_mode(t.is_light)
+            cbtn.apply_theme(t)
+            cbtn.set_ui_style(sid)
+            cbtn.set_light_mode(pal.is_light)
         self.update()
 
     def _compute_history_drawer_target_height(self) -> int:
@@ -1106,7 +1190,9 @@ class _TranslationPopup(QWidget):
             )
             cbtn.setFixedSize(30, 26)
             cbtn.setToolTip(tr("tr.history_copy_tt"))
-            cbtn.set_light_mode(t.is_light)
+            cbtn.apply_theme(t)
+            cbtn.set_ui_style(self._ui_style)
+            cbtn.set_light_mode(resolve_style_palette(self._ui_style, t).is_light)
             cbtn.clicked.connect(lambda _checked=False, txt=full_tr, b=cbtn: self._copy_history_item(txt, b))
             r_layout.addWidget(cbtn, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -1192,6 +1278,7 @@ class _TranslationPopup(QWidget):
 
     def set_loading(self) -> None:
         self._translated_text = ""
+        self._original_text = ""
         self._reply_translated_text = ""
         self._flash_t = 1.0
         CLOCK_144.remove(self._step_flash)
@@ -1200,6 +1287,7 @@ class _TranslationPopup(QWidget):
         self.title_lbl.setText(tr("tr.title_loading"))
         self.result_lbl.setText(tr("tr.loading_body", lang=lang_name))
         self.orig_lbl.hide()
+        self.copy_orig_btn.hide()
         self.copy_btn.hide()
         self.history_btn.blockSignals(True)
         self.history_btn.setChecked(False)
@@ -1220,15 +1308,23 @@ class _TranslationPopup(QWidget):
         self.adjustSize()
 
     def set_result(self, original: str, translated: str, ok: bool, selection_width: int = 0) -> None:
+        self._original_text = (original or "").strip()
         self._translated_text = translated if ok else original
         self.title_lbl.setText(tr("tr.title") if ok else tr("tr.ocr_title"))
         self.result_lbl.setText(translated)
-        if original and ok and original.strip().lower() != translated.strip().lower():
+        is_distinct_orig = (
+            bool(self._original_text)
+            and ok
+            and self._original_text.lower() != (self._translated_text or "").strip().lower()
+        )
+        if is_distinct_orig:
             preview = original if len(original) <= 1200 else original[:1200].rstrip() + "..."
             self.orig_lbl.setText(tr("tr.orig_prefix", text=preview))
             self.orig_lbl.show()
         else:
             self.orig_lbl.hide()
+        self.copy_orig_btn.setVisible(is_distinct_orig)
+        self.copy_orig_btn.reset_state()
         self.copy_btn.setVisible(bool(self._translated_text))
         self.copy_btn.reset_state()
         self.reply_btn.setVisible(True)
@@ -1281,6 +1377,11 @@ class _TranslationPopup(QWidget):
         target_h = min(max_h, max(160, res_h + orig_h + 122))
         self.resize(target_w, target_h)
 
+    def _copy_original_text(self) -> None:
+        if self._original_text:
+            QApplication.clipboard().setText(self._original_text)
+            self.copy_orig_btn.trigger_copied()
+
     def _copy_text(self) -> None:
         if self._translated_text:
             QApplication.clipboard().setText(self._translated_text)
@@ -1288,14 +1389,23 @@ class _TranslationPopup(QWidget):
 
     def paintEvent(self, event) -> None:
         t = self._theme
+        pal = resolve_style_palette(self._ui_style, t)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        border_q = QColor(t.accent)
+        border_q = QColor(pal.accent)
         swatch2_q = QColor(t.swatch2)
-        p.setPen(QPen(QColor(border_q.red(), border_q.green(), border_q.blue(), 180), 1.4))
-        p.setBrush(QColor(*t.bg_top, 244 if t.is_light else 238))
-        p.drawRoundedRect(rect, 16, 16)
+        popup_r = 7.0 if self._ui_style == "obsidian" else (10.0 if self._ui_style == "tactile" else 16.0)
+        if self._ui_style == "obsidian":
+            p.setPen(QPen(border_q, 1.1))
+            p.setBrush(QColor(pal.window_bg))
+        elif self._ui_style == "tactile":
+            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.setBrush(QColor(pal.window_bg))
+        else:
+            p.setPen(QPen(QColor(border_q.red(), border_q.green(), border_q.blue(), 180), 1.4))
+            p.setBrush(QColor(*t.bg_top, 244 if t.is_light else 238))
+        p.drawRoundedRect(rect, popup_r, popup_r)
 
         # Subtle themed accent flash glow across translation area + crisp rim highlight
         if self._flash_t < 1.0:
@@ -1366,6 +1476,7 @@ class ScreenTranslateOverlay(QWidget):
         self._ai_api_key: str = ""
         self._ai_model: str = "gemini-3.5-flash-lite"
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._scan_active: bool = False
         self._scan_t: float = 0.0
 
@@ -1383,6 +1494,12 @@ class ScreenTranslateOverlay(QWidget):
         self._theme = theme
         self._popup.apply_theme(theme)
         self._ai_popup.apply_theme(theme)
+        self.update()
+
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
+        self._popup.apply_ui_style(style_id)
+        self._ai_popup.apply_ui_style(style_id)
         self.update()
 
     def apply_language(self) -> None:
@@ -1494,6 +1611,18 @@ class ScreenTranslateOverlay(QWidget):
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Escape:
             self.close_overlay()
+            event.accept()
+            return
+        if (
+            self._popup.isVisible()
+            and event.key() == Qt.Key.Key_C
+            and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            and not isinstance(QApplication.focusWidget(), QLineEdit)
+        ):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self._popup._copy_original_text()
+            else:
+                self._popup._copy_text()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -1799,16 +1928,22 @@ class ScreenTranslateOverlay(QWidget):
 
         # 3. Minimalist top instruction pill (themed + new logo mark)
         t = self._theme
+        pal = resolve_style_palette(self._ui_style, t)
         pill_w, pill_h = 390, 36
         pill_rect = QRectF((self.width() - pill_w) / 2, 22, pill_w, pill_h)
-        p.setPen(QPen(QColor(*t.border_rgba), 1.2))
-        p.setBrush(QColor(*t.bg_top, 238 if t.is_light else 220))
-        p.drawRoundedRect(pill_rect, 18, 18)
+        pill_r = 6.0 if self._ui_style == "obsidian" else (9.0 if self._ui_style == "tactile" else 18.0)
+        if self._ui_style == "glass":
+            p.setPen(QPen(QColor(*t.border_rgba), 1.2))
+            p.setBrush(QColor(*t.bg_top, 238 if t.is_light else 220))
+        else:
+            p.setPen(QPen(QColor(pal.border), 1.8 if self._ui_style == "tactile" else 1.0))
+            p.setBrush(QColor(pal.surface_bg))
+        p.drawRoundedRect(pill_rect, pill_r, pill_r)
 
-        logo_pm = render_themed_logo_pixmap(18, t, glow=False)
+        logo_pm = render_themed_logo_pixmap(18, t, glow=False, ui_style=self._ui_style)
         p.drawPixmap(int(pill_rect.left() + 14), int(pill_rect.top() + (pill_h - 18) / 2), logo_pm)
 
-        p.setPen(QColor(t.text_primary))
+        p.setPen(QColor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold))
         p.drawText(
             pill_rect.adjusted(26, 0, -10, 0),

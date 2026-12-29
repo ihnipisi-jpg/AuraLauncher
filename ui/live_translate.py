@@ -32,12 +32,13 @@ from PyQt6.QtWidgets import (
 )
 
 from i18n import tr
+from launcher_styles import resolve_style_palette
 from ocr_translate import recognize_text_windows_ocr, translate_to_russian
 from process_tracker import focus_window
 from themes import ThemeSpec, get_theme
 from ui.widgets import AuraLogoWidget, CLOCK_144, GlassButton, LanguageComboBox, render_themed_logo_pixmap
 from ui.win_glass import (
-    enable_windows_glass,
+    apply_window_backdrop,
     set_window_click_through,
     set_window_exclude_from_capture,
     set_window_topmost,
@@ -129,6 +130,7 @@ class _LiveRegionSelector(QWidget):
     def __init__(self):
         super().__init__(None)
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._screen: Optional[QScreen] = None
         self._selecting = False
         self._start_pt = QPoint()
@@ -146,6 +148,10 @@ class _LiveRegionSelector(QWidget):
 
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
+        self.update()
+
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
         self.update()
 
     def begin(self) -> None:
@@ -242,16 +248,22 @@ class _LiveRegionSelector(QWidget):
 
         # Top minimalist instruction pill
         t = self._theme
+        pal = resolve_style_palette(self._ui_style, t)
         pill_w, pill_h = 430, 36
         pill_rect = QRectF((self.width() - pill_w) / 2, 22, pill_w, pill_h)
-        p.setPen(QPen(QColor(*t.border_rgba), 1.2))
-        p.setBrush(QColor(*t.bg_top, 238 if t.is_light else 220))
-        p.drawRoundedRect(pill_rect, 18, 18)
+        pill_r = 6.0 if self._ui_style == "obsidian" else (9.0 if self._ui_style == "tactile" else 18.0)
+        if self._ui_style == "glass":
+            p.setPen(QPen(QColor(*t.border_rgba), 1.2))
+            p.setBrush(QColor(*t.bg_top, 238 if t.is_light else 220))
+        else:
+            p.setPen(QPen(QColor(pal.border), 1.8 if self._ui_style == "tactile" else 1.0))
+            p.setBrush(QColor(pal.surface_bg))
+        p.drawRoundedRect(pill_rect, pill_r, pill_r)
 
-        logo_pm = render_themed_logo_pixmap(18, t, glow=False)
+        logo_pm = render_themed_logo_pixmap(18, t, glow=False, ui_style=self._ui_style)
         p.drawPixmap(int(pill_rect.left() + 14), int(pill_rect.top() + (pill_h - 18) / 2), logo_pm)
 
-        p.setPen(QColor(t.text_primary))
+        p.setPen(QColor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold))
         p.drawText(
             pill_rect.adjusted(26, 0, -10, 0),
@@ -270,15 +282,21 @@ class _CrossfadeTextWidget(QWidget):
         self._fade: float = 1.0
         self._highlight_t: float = 1.0
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._color: QColor = QColor(self._theme.text_primary)
         self._font: QFont = QFont("Segoe UI Variable", 15, QFont.Weight.DemiBold)
         sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         sp.setHeightForWidth(True)
         self.setSizePolicy(sp)
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
+        self.apply_theme(self._theme)
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
-        self._color = QColor(theme.text_primary)
+        pal = resolve_style_palette(self._ui_style, theme)
+        self._color = QColor(pal.text_primary)
         self.update()
 
     def setText(self, text: str) -> None:
@@ -387,6 +405,7 @@ class LiveTranslateOverlay(QWidget):
     def __init__(self):
         super().__init__(None)
         self._theme: ThemeSpec = get_theme("violet")
+        self._ui_style: str = "glass"
         self._target_lang: str = "en"
         self._watch_rect = QRect()
         self._watch_screen: Optional[QScreen] = None
@@ -397,6 +416,7 @@ class LiveTranslateOverlay(QWidget):
         self._last_thumb: Optional[Image.Image] = None
         self._last_ocr_norm: str = ""
         self._last_ocr_text: str = ""
+        self._last_translated_text: str = ""
         self._worker: Optional[_LiveOcrWorker] = None
         self._retranslate_worker: Optional[_LiveRetranslateWorker] = None
 
@@ -432,6 +452,14 @@ class LiveTranslateOverlay(QWidget):
         self._hint_timer.setSingleShot(True)
         self._hint_timer.timeout.connect(lambda: self.status_hint_lbl.hide())
 
+        self._copy_reset_timer = QTimer(self)
+        self._copy_reset_timer.setSingleShot(True)
+        self._copy_reset_timer.timeout.connect(self._reset_copy_btn)
+
+        self._copy_orig_reset_timer = QTimer(self)
+        self._copy_orig_reset_timer.setSingleShot(True)
+        self._copy_orig_reset_timer.timeout.connect(self._reset_copy_orig_btn)
+
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 12)
@@ -456,6 +484,18 @@ class LiveTranslateOverlay(QWidget):
         self.lang_combo.setToolTip(tr("live.lang_tt"))
         self.lang_combo.language_changed.connect(self._on_lang_changed)
         c_layout.addWidget(self.lang_combo)
+
+        self.btn_copy = GlassButton("📋", radius=8, font_size=9, pad_x=0, pad_y=0)
+        self.btn_copy.setFixedSize(26, 24)
+        self.btn_copy.setToolTip(tr("live.copy_tt"))
+        self.btn_copy.clicked.connect(self._copy_translated)
+        c_layout.addWidget(self.btn_copy)
+
+        self.btn_copy_orig = GlassButton("T", radius=8, font_size=9, bold=True, pad_x=0, pad_y=0)
+        self.btn_copy_orig.setFixedSize(26, 24)
+        self.btn_copy_orig.setToolTip(tr("live.copy_orig_tt"))
+        self.btn_copy_orig.clicked.connect(self._copy_original)
+        c_layout.addWidget(self.btn_copy_orig)
 
         self.btn_pause = GlassButton("⏸", radius=8, font_size=9, pad_x=0, pad_y=0)
         self.btn_pause.setFixedSize(26, 24)
@@ -517,25 +557,38 @@ class LiveTranslateOverlay(QWidget):
         self.text_lbl.installEventFilter(self)
         layout.addWidget(self.scroll, 1)
 
+    def apply_ui_style(self, style_id: str) -> None:
+        self._ui_style = style_id
+        self.apply_theme(self._theme)
+
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         t = theme
+        sid = self._ui_style
+        pal = resolve_style_palette(sid, t)
+        self.logo_mark.set_ui_style(sid)
         self.logo_mark.apply_theme(t)
         self._update_live_badge()
+        self.text_lbl.apply_ui_style(sid)
         self.text_lbl.apply_theme(t)
         self.status_hint_lbl.setStyleSheet(
-            f'color: {t.accent}; font-family: {EMOJI_FONT_FAMILY}; font-size: 10px; font-weight: 600;'
+            f'color: {pal.accent}; font-family: {EMOJI_FONT_FAMILY}; font-size: 10px; font-weight: 600;'
         )
+        self.lang_combo.set_ui_style(sid)
         self.lang_combo.apply_theme(t)
-        for btn in (self.btn_pause, self.btn_passthrough, self.btn_reselect):
-            btn.set_light_mode(t.is_light)
+        for btn in (self.btn_copy, self.btn_copy_orig, self.btn_pause, self.btn_passthrough, self.btn_reselect, self.btn_close):
+            btn.apply_theme(t)
+            btn.set_ui_style(sid)
+            btn.set_light_mode(pal.is_light)
         if self._glass_applied and self.isVisible():
-            enable_windows_glass(int(self.winId()), tint_abgr=self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(int(self.winId()), sid, t)
         self.update()
 
     def apply_language(self) -> None:
         self._update_live_badge()
         self.lang_combo.setToolTip(tr("live.lang_tt"))
+        self.btn_copy.setToolTip(tr("live.copy_tt"))
+        self.btn_copy_orig.setToolTip(tr("live.copy_orig_tt"))
         self.btn_pause.setToolTip(tr("live.pause_tt"))
         self.btn_passthrough.setToolTip(tr("live.passthrough_tt"))
         self.btn_reselect.setToolTip(tr("live.reselect_tt"))
@@ -585,6 +638,7 @@ class LiveTranslateOverlay(QWidget):
         self._last_thumb = None
         self._last_ocr_norm = ""
         self._last_ocr_text = ""
+        self._last_translated_text = ""
         self._update_live_badge()
         self.text_lbl.setText(tr("live.started"))
 
@@ -608,7 +662,7 @@ class LiveTranslateOverlay(QWidget):
         hwnd = int(self.winId())
         if not self._glass_applied:
             self._glass_applied = True
-            enable_windows_glass(hwnd, tint_abgr=self._theme.acrylic_tint_abgr)
+            apply_window_backdrop(hwnd, self._ui_style, self._theme)
         set_window_topmost(hwnd, True)
         set_window_exclude_from_capture(hwnd, True)
         self.set_click_through(False, announce=False)
@@ -661,6 +715,34 @@ class LiveTranslateOverlay(QWidget):
         self.status_hint_lbl.setText(text)
         self.status_hint_lbl.show()
         self._hint_timer.start(duration_ms)
+
+    def _reset_copy_btn(self) -> None:
+        self.btn_copy.setText("📋")
+        self.btn_copy.set_accent(None)
+
+    def _reset_copy_orig_btn(self) -> None:
+        self.btn_copy_orig.setText("T")
+        self.btn_copy_orig.set_accent(None)
+
+    def _copy_translated(self) -> None:
+        text = (self._last_translated_text or self._last_ocr_text or "").strip()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self.btn_copy.setText("✓")
+        self.btn_copy.set_accent(QColor("#16a34a"))
+        self._copy_reset_timer.start(1500)
+        self._show_status_hint(tr("live.copied"), 1800)
+
+    def _copy_original(self) -> None:
+        text = (self._last_ocr_text or "").strip()
+        if not text:
+            return
+        QApplication.clipboard().setText(text)
+        self.btn_copy_orig.setText("✓")
+        self.btn_copy_orig.set_accent(QColor("#16a34a"))
+        self._copy_orig_reset_timer.start(1500)
+        self._show_status_hint(tr("live.copied_orig"), 1800)
 
     def _toggle_pause(self) -> None:
         self._paused = not self._paused
@@ -715,6 +797,7 @@ class LiveTranslateOverlay(QWidget):
         if changed and translated:
             self._last_ocr_text = ocr_text
             self._last_ocr_norm = _normalize_for_diff(ocr_text)
+            self._last_translated_text = translated
             self.text_lbl.setText(translated)
 
     # --- Hover Controls, 8-Direction Resizing & Dragging ---
@@ -846,26 +929,34 @@ class LiveTranslateOverlay(QWidget):
 
     def paintEvent(self, event) -> None:
         t = self._theme
+        pal = resolve_style_palette(self._ui_style, t)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
 
-        alpha_top = 212 if t.is_light else (196 if self._hovered else 170)
-        alpha_bot = 224 if t.is_light else (210 if self._hovered else 184)
-        bg_grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        bg_grad.setColorAt(0.0, QColor(*t.bg_top, alpha_top))
-        bg_grad.setColorAt(1.0, QColor(*t.bg_bot, alpha_bot))
-
-        accent_q = QColor(t.accent)
-        swatch2_q = QColor(t.swatch2)
-        border_alpha = 210 if self._hovered else (95 if self._click_through else 142)
-        border_grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        border_grad.setColorAt(0.0, QColor(accent_q.red(), accent_q.green(), accent_q.blue(), border_alpha))
-        border_grad.setColorAt(1.0, QColor(swatch2_q.red(), swatch2_q.green(), swatch2_q.blue(), int(border_alpha * 0.72)))
-
-        p.setPen(QPen(QBrush(border_grad), 1.3))
-        p.setBrush(bg_grad)
-        p.drawRoundedRect(rect, 14, 14)
+        if self._ui_style == "obsidian":
+            p.setPen(QPen(QColor(pal.accent if self._hovered else pal.border_hover), 1.1))
+            p.setBrush(QColor(pal.window_bg))
+            p.drawRoundedRect(rect, 6, 6)
+        elif self._ui_style == "tactile":
+            p.setPen(QPen(QColor(pal.accent if self._hovered else pal.border), 2.0))
+            p.setBrush(QColor(pal.window_bg))
+            p.drawRoundedRect(rect, 9, 9)
+        else:
+            alpha_top = 212 if t.is_light else (196 if self._hovered else 170)
+            alpha_bot = 224 if t.is_light else (210 if self._hovered else 184)
+            bg_grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
+            bg_grad.setColorAt(0.0, QColor(*t.bg_top, alpha_top))
+            bg_grad.setColorAt(1.0, QColor(*t.bg_bot, alpha_bot))
+            accent_q = QColor(t.accent)
+            swatch2_q = QColor(t.swatch2)
+            border_alpha = 210 if self._hovered else (95 if self._click_through else 142)
+            border_grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            border_grad.setColorAt(0.0, QColor(accent_q.red(), accent_q.green(), accent_q.blue(), border_alpha))
+            border_grad.setColorAt(1.0, QColor(swatch2_q.red(), swatch2_q.green(), swatch2_q.blue(), int(border_alpha * 0.72)))
+            p.setPen(QPen(QBrush(border_grad), 1.3))
+            p.setBrush(bg_grad)
+            p.drawRoundedRect(rect, 14, 14)
 
         # Unobtrusive pulsing Live indicator dot in top-right when control bar is hidden
         if not self._hovered and not self._paused:
@@ -908,6 +999,10 @@ class LiveTranslateController(QObject):
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._selector.apply_theme(theme)
         self._overlay.apply_theme(theme)
+
+    def apply_ui_style(self, style_id: str) -> None:
+        self._selector.apply_ui_style(style_id)
+        self._overlay.apply_ui_style(style_id)
 
     def apply_language(self) -> None:
         self._selector.update()

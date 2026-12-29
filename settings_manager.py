@@ -4,6 +4,7 @@ from typing import Dict
 
 from ai_assistant import GEMINI_MODELS
 from i18n import GOOGLE_TRANSLATE_LANGUAGES, SUPPORTED_UI_LANGUAGES
+from launcher_styles import DEFAULT_STYLE_ID, LAUNCHER_STYLES
 from storage import DATA_DIR, ensure_dirs
 from themes import THEMES
 
@@ -25,6 +26,7 @@ class AuraSettings:
     ai_api_key: str = ""
     ai_model: str = "gemini-3.5-flash-lite"
     theme: str = "violet"
+    ui_style: str = DEFAULT_STYLE_ID
     hotkey_toggle: str = "Alt+Space"
     hotkey_translate: str = "Alt+Shift+T"
     hotkey_live_translate: str = "Alt+T"
@@ -45,6 +47,8 @@ class AuraSettings:
             obj.ai_model = "gemini-3.5-flash-lite"
         if obj.theme not in THEMES:
             obj.theme = "violet"
+        if obj.ui_style not in LAUNCHER_STYLES:
+            obj.ui_style = DEFAULT_STYLE_ID
         obj.glass_opacity = max(20, min(100, int(obj.glass_opacity)))
         obj.clipboard_max_items = max(5, min(50, int(obj.clipboard_max_items)))
         obj.close_on_focus_loss = bool(obj.close_on_focus_loss)
