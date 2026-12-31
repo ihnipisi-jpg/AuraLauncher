@@ -32,8 +32,9 @@ from core.mode_switcher import (
     build_default_modes,
 )
 from i18n import tr
-from launcher_styles import get_launcher_style, resolve_style_palette
+from launcher_styles import get_base_style_id, get_launcher_style, get_ui_font_css, resolve_style_palette
 from themes import ThemeSpec, get_theme
+from ui.media_fx import parse_qcolor
 from ui.widgets import AuraLogoWidget, CLOCK_144, GlassButton, _damp
 from ui.win_glass import apply_window_backdrop, force_foreground_window
 
@@ -114,7 +115,7 @@ class _ModeRowButton(QPushButton):
         self.update()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def set_light_mode(self, light: bool) -> None:
@@ -126,20 +127,20 @@ class _ModeRowButton(QPushButton):
         pal = resolve_style_palette(self._ui_style, self._theme)
         title_c = pal.text_primary
         sub_c = pal.text_muted
-        # Compact elision when subtitle is long so text never clips harshly
-        sub_c = self._sub_lbl.fontMetrics().elidedText(
+        elided_sub = self._sub_lbl.fontMetrics().elidedText(
             self._sub_lbl.text(),
             Qt.TextElideMode.ElideRight,
             max(120, self.width() - 88),
         )
-        if sub_c != self._sub_lbl.text():
+        if elided_sub != self._sub_lbl.text():
             self._sub_lbl.setToolTip(self._sub_lbl.text())
+        font_css = get_ui_font_css()
         self._title_lbl.setStyleSheet(
-            f'color: {title_c}; font-family: "Segoe UI Variable", "Segoe UI"; '
+            f"color: {title_c}; font-family: {font_css}; "
             f"font-size: 13px; font-weight: 600; background: transparent;"
         )
         self._sub_lbl.setStyleSheet(
-            f'color: {sub_c}; font-family: "Segoe UI Variable", "Segoe UI"; '
+            f"color: {sub_c}; font-family: {font_css}; "
             f"font-size: 11px; background: transparent;"
         )
 
@@ -205,8 +206,8 @@ class _ModeRowButton(QPushButton):
         dot_q = QColor(self.dot_color)
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", self._theme)
-            bg = QColor(pal.surface_selected if self._active else (pal.surface_hover if self._hover > 0.2 else pal.surface_bg))
-            bd = dot_q if self._active else QColor(pal.border_hover if self._hover > 0.2 else pal.border)
+            bg = parse_qcolor(pal.surface_selected if self._active else (pal.surface_hover if self._hover > 0.2 else pal.surface_bg))
+            bd = dot_q if self._active else parse_qcolor(pal.border_hover if self._hover > 0.2 else pal.border)
             p.setPen(QPen(bd, 1.2 if self._active else 1.0))
             p.setBrush(bg)
             p.drawRoundedRect(rect, 6.0, 6.0)
@@ -227,14 +228,14 @@ class _ModeRowButton(QPushButton):
             face = QRectF(1.0 + dx, 1.0 + dy, self.width() - 4.0, self.height() - 4.5)
             if not pressed:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(pal.ink_shadow))
+                p.setBrush(parse_qcolor(pal.ink_shadow))
                 p.drawRoundedRect(face.translated(2.0, 2.5), 8.0, 8.0)
-            bg = QColor(pal.surface_hover if (self._active or self._hover > 0.2) else pal.surface_bg)
-            bd = dot_q if self._active else QColor(pal.border)
+            bg = parse_qcolor(pal.surface_hover if (self._active or self._hover > 0.2) else pal.surface_bg)
+            bd = dot_q if self._active else parse_qcolor(pal.border)
             p.setPen(QPen(bd, 2.0 if self._active else 1.4))
             p.setBrush(bg)
             p.drawRoundedRect(face, 8.0, 8.0)
-            p.setPen(QPen(QColor(pal.border), 0.9))
+            p.setPen(QPen(parse_qcolor(pal.border), 0.9))
             p.setBrush(dot_q)
             p.drawEllipse(QPointF(19.0 + dx, self.height() * 0.5 + dy), 4.6, 4.6)
             return
@@ -506,16 +507,16 @@ class ModeCornerPopup(QWidget):
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", t)
             rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-            p.setPen(QPen(QColor(pal.border), 1.0))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.setBrush(parse_qcolor(pal.window_bg))
             p.drawRoundedRect(rect, 6, 6)
             return
 
         if self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", t)
             rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-            p.setPen(QPen(QColor(pal.border), 2.0))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 2.0))
+            p.setBrush(parse_qcolor(pal.window_bg))
             p.drawRoundedRect(rect, 10, 10)
             return
 
@@ -652,19 +653,19 @@ class ModeSwitchHudToast(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         t = self._theme
         pal = resolve_style_palette(self._ui_style, t)
-        accent = QColor(pal.accent)
+        accent = parse_qcolor(pal.accent)
         rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
 
         if self._ui_style == "obsidian":
-            p.setBrush(QColor(pal.surface_bg))
-            p.setPen(QPen(QColor(pal.border_hover), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border_hover), 1.0))
             p.drawRoundedRect(rect, 6.0, 6.0)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(self._dot_color)
             p.drawRect(QRectF(rect.left() + 1.0, rect.top() + 8.0, 3.0, rect.height() - 16.0))
         elif self._ui_style == "tactile":
-            p.setBrush(QColor(pal.surface_bg))
-            p.setPen(QPen(QColor(pal.border), 2.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 2.0))
             p.drawRoundedRect(rect, 9.0, 9.0)
         else:
             grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
@@ -703,7 +704,7 @@ class ModeSwitchHudToast(QWidget):
         p.setFont(QFont("Segoe UI Emoji", 10, QFont.Weight.Bold))
         p.drawText(QRectF(icon_c.x() - 13, icon_c.y() - 13, 26, 26), Qt.AlignmentFlag.AlignCenter, self._glyph)
 
-        p.setPen(QColor(pal.text_primary))
+        p.setPen(parse_qcolor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 12, QFont.Weight.DemiBold))
         p.drawText(
             QRectF(66.0, 15.0, self.width() - 80.0, 24.0),
@@ -711,7 +712,7 @@ class ModeSwitchHudToast(QWidget):
             self._title,
         )
 
-        p.setPen(QColor(pal.text_muted))
+        p.setPen(parse_qcolor(pal.text_muted))
         p.setFont(QFont("Segoe UI Variable", 9))
         elided_sub = p.fontMetrics().elidedText(self._subtitle, Qt.TextElideMode.ElideRight, self.width() - 80)
         p.drawText(

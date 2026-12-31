@@ -19,8 +19,9 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from launcher_styles import resolve_style_palette
+from launcher_styles import get_base_style_id, resolve_style_palette
 from themes import ThemeSpec, get_theme
+from ui.media_fx import make_ui_font, parse_qcolor
 from ui.widgets import CLOCK_144, _damp
 from ui.win_glass import apply_window_backdrop
 
@@ -59,7 +60,7 @@ class AuraContextMenu(QWidget):
     ) -> None:
         super().__init__(parent)
         self._theme: ThemeSpec = theme or get_theme("violet")
-        self._ui_style: str = ui_style
+        self._ui_style: str = get_base_style_id(ui_style)
         self._entries: List[_MenuEntry] = []
         self._hovered_idx: int = -1
         self._pressed_idx: int = -1
@@ -69,8 +70,7 @@ class AuraContextMenu(QWidget):
         self._is_open: bool = False
         self._closed_emitted: bool = False
 
-        self._font = QFont("Segoe UI Variable", 10)
-        self._font.setWeight(QFont.Weight.Medium)
+        self._font = make_ui_font(10)
 
         self.setWindowFlags(
             Qt.WindowType.Popup
@@ -322,21 +322,21 @@ class AuraContextMenu(QWidget):
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", self._theme)
             outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
-            p.setBrush(QColor(pal.surface_bg))
-            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
             p.drawRoundedRect(outer, 6.0, 6.0)
             p.setFont(self._font)
-            acc = QColor(pal.accent)
+            acc = parse_qcolor(pal.accent)
             for entry in self._entries:
                 if entry.kind == "separator":
                     cy = entry.rect.center().y()
-                    p.setPen(QPen(QColor(pal.divider), 1.0))
+                    p.setPen(QPen(parse_qcolor(pal.divider), 1.0))
                     p.drawLine(QPointF(entry.rect.left(), cy), QPointF(entry.rect.right(), cy))
                     continue
                 hv = entry.hover
                 r = entry.rect
                 if hv > 0.01:
-                    hov_c = QColor(220, 38, 38) if entry.danger else QColor(pal.surface_hover)
+                    hov_c = QColor(220, 38, 38) if entry.danger else parse_qcolor(pal.surface_hover)
                     hov_c.setAlpha(int((48 if entry.danger else 255) * hv))
                     p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(hov_c)
@@ -346,7 +346,7 @@ class AuraContextMenu(QWidget):
                         tick.setAlpha(int(255 * hv))
                         p.setBrush(tick)
                         p.drawRect(QRectF(r.left() + 1.0, r.top() + 7.0, 2.2, r.height() - 14.0))
-                text_col = QColor("#dc2626" if pal.is_light else "#f87171") if entry.danger else QColor(pal.text_primary)
+                text_col = parse_qcolor("#dc2626" if pal.is_light else "#f87171") if entry.danger else parse_qcolor(pal.text_primary)
                 p.setPen(text_col)
                 p.drawText(
                     r.adjusted(self.ITEM_PAD_X, 0.0, -self.ITEM_PAD_X, 0.0),
@@ -358,14 +358,14 @@ class AuraContextMenu(QWidget):
         if self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", self._theme)
             outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
-            p.setBrush(QColor(pal.surface_bg))
-            p.setPen(QPen(QColor(pal.border), 1.5))
+            p.setBrush(parse_qcolor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.5))
             p.drawRoundedRect(outer, 9.0, 9.0)
             p.setFont(self._font)
             for entry in self._entries:
                 if entry.kind == "separator":
                     cy = entry.rect.center().y()
-                    div = QColor(pal.border)
+                    div = parse_qcolor(pal.border)
                     div.setAlpha(65)
                     p.setPen(QPen(div, 1.0))
                     p.drawLine(QPointF(entry.rect.left(), cy), QPointF(entry.rect.right(), cy))
@@ -374,7 +374,7 @@ class AuraContextMenu(QWidget):
                 r = entry.rect
                 is_hot = hv > 0.35
                 if hv > 0.01:
-                    bg_col = QColor("#dc2626") if entry.danger else QColor(pal.accent)
+                    bg_col = QColor("#dc2626") if entry.danger else parse_qcolor(pal.accent)
                     bg_col.setAlpha(int(255 * hv))
                     p.setPen(Qt.PenStyle.NoPen)
                     p.setBrush(bg_col)
@@ -382,7 +382,7 @@ class AuraContextMenu(QWidget):
                 if entry.danger:
                     text_col = QColor("#ffffff") if is_hot else QColor("#dc2626")
                 else:
-                    text_col = QColor(pal.text_on_accent) if is_hot else QColor(pal.text_primary)
+                    text_col = parse_qcolor(pal.text_on_accent) if is_hot else parse_qcolor(pal.text_primary)
                 p.setPen(text_col)
                 p.drawText(
                     r.adjusted(self.ITEM_PAD_X, 0.0, -self.ITEM_PAD_X, 0.0),

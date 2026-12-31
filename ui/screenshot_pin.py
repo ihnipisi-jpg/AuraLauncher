@@ -28,8 +28,9 @@ from PyQt6.QtWidgets import (
 
 from clipboard_manager import ClipboardEntry, ClipboardManager
 from i18n import tr
-from launcher_styles import resolve_style_palette
+from launcher_styles import get_base_style_id, resolve_style_palette
 from themes import ThemeSpec, get_theme
+from ui.media_fx import parse_qcolor
 from ui.context_menu import AuraContextMenu
 from ui.widgets import CLOCK_144, GlassButton, _damp
 from ui.win_glass import apply_window_backdrop, set_window_no_activate
@@ -54,7 +55,7 @@ class ScreenshotPinToast(QWidget):
     def __init__(self, theme: Optional[ThemeSpec] = None, parent: Optional[QWidget] = None, ui_style: str = "glass") -> None:
         super().__init__(parent)
         self._theme: ThemeSpec = theme or get_theme("violet")
-        self._ui_style: str = ui_style
+        self._ui_style: str = get_base_style_id(ui_style)
         self._glass_applied = False
         self._image_path: str = ""
         self._image_size: str = ""
@@ -166,7 +167,7 @@ class ScreenshotPinToast(QWidget):
         self.update()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -183,7 +184,7 @@ class ScreenshotPinToast(QWidget):
         self._btn_pin.apply_theme(theme)
         self._btn_pin.set_ui_style(self._ui_style)
         self._btn_pin.set_light_mode(pal.is_light)
-        self._btn_pin.set_accent(QColor(theme.swatch if self._ui_style == "glass" else pal.accent))
+        self._btn_pin.set_accent(parse_qcolor(theme.swatch if self._ui_style == "glass" else pal.accent))
         self._btn_close.apply_theme(theme)
         self._btn_close.set_ui_style(self._ui_style)
         self._btn_close.set_light_mode(pal.is_light)
@@ -323,8 +324,8 @@ class ScreenshotPinToast(QWidget):
 
         t = self._theme
         pal = resolve_style_palette(self._ui_style, t)
-        accent = QColor(pal.accent)
-        swatch = QColor(t.swatch if self._ui_style == "glass" else pal.accent)
+        accent = parse_qcolor(pal.accent)
+        swatch = parse_qcolor(t.swatch if self._ui_style == "glass" else pal.accent)
         rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
         card_r = 6.0 if self._ui_style == "obsidian" else (9.0 if self._ui_style == "tactile" else 14.0)
 
@@ -333,7 +334,7 @@ class ScreenshotPinToast(QWidget):
         p.setClipPath(clip)
 
         if self._ui_style in ("obsidian", "tactile"):
-            p.fillRect(rect, QColor(pal.surface_bg))
+            p.fillRect(rect, parse_qcolor(pal.surface_bg))
         else:
             grad = QLinearGradient(0.0, rect.top(), 0.0, rect.bottom())
             if t.is_light:
@@ -386,9 +387,9 @@ class ScreenshotPinToast(QWidget):
         # Outer thin accent border
         p.setClipping(False)
         if self._ui_style == "tactile":
-            p.setPen(QPen(QColor(pal.border), 1.8))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.8))
         elif self._ui_style == "obsidian":
-            p.setPen(QPen(QColor(pal.accent), 1.1))
+            p.setPen(QPen(parse_qcolor(pal.accent), 1.1))
         else:
             border_grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
             border_grad.setColorAt(0.0, QColor(swatch.red(), swatch.green(), swatch.blue(), 200))
@@ -572,7 +573,7 @@ class PinnedScreenshotWindow(QWidget):
         self.update()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.update()
 
     def set_scale(self, scale: float, anchor_global: Optional[QPointF] = None) -> None:
@@ -1047,12 +1048,12 @@ class PinnedScreenshotWindow(QWidget):
         m = self.SHADOW_MARGIN
         content = self._content_rect()
         pal = resolve_style_palette(self._ui_style, self._theme)
-        accent = QColor(pal.accent)
+        accent = parse_qcolor(pal.accent)
         frame_r = 2.0 if self._ui_style == "obsidian" else (6.0 if self._ui_style == "tactile" else 4.0)
 
         if self._ui_style == "tactile":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(pal.ink_shadow))
+            p.setBrush(parse_qcolor(pal.ink_shadow))
             p.drawRoundedRect(content.translated(4.0, 4.5), frame_r, frame_r)
         elif self._ui_style == "glass":
             for i in range(m, 0, -2):
@@ -1075,10 +1076,10 @@ class PinnedScreenshotWindow(QWidget):
         p.restore()
 
         if self._ui_style == "tactile":
-            border_col = accent if (self._brush_active or self._hovered) else QColor(pal.border)
+            border_col = accent if (self._brush_active or self._hovered) else parse_qcolor(pal.border)
             pen_w = 2.0
         elif self._ui_style == "obsidian":
-            border_col = accent if (self._brush_active or self._hovered) else QColor(pal.border_hover)
+            border_col = accent if (self._brush_active or self._hovered) else parse_qcolor(pal.border_hover)
             pen_w = 1.25
         elif self._brush_active or self._hovered:
             border_col = QColor(accent.red(), accent.green(), accent.blue(), 225)
@@ -1092,18 +1093,18 @@ class PinnedScreenshotWindow(QWidget):
 
         if self._toolbar_visible():
             self._layout_toolbar()
-            tb_bg = QColor(pal.surface_bg) if self._ui_style != "glass" else QColor(15, 18, 28, 215)
-            tb_bd = QColor(pal.border) if self._ui_style == "tactile" else QColor(accent.red(), accent.green(), accent.blue(), 130)
-            tb_fg = QColor(pal.text_primary) if self._ui_style != "glass" else QColor(255, 255, 255, 245)
+            tb_bg = parse_qcolor(pal.surface_bg) if self._ui_style != "glass" else QColor(15, 18, 28, 215)
+            tb_bd = parse_qcolor(pal.border) if self._ui_style == "tactile" else QColor(accent.red(), accent.green(), accent.blue(), 130)
+            tb_fg = parse_qcolor(pal.text_primary) if self._ui_style != "glass" else QColor(255, 255, 255, 245)
             tb_r = 6.0 if self._ui_style == "obsidian" else (8.0 if self._ui_style == "tactile" else 11.0)
             p.setPen(QPen(tb_bd, 1.5 if self._ui_style == "tactile" else 1.0))
             p.setBrush(tb_bg)
             p.drawRoundedRect(self._toolbar_rect, tb_r, tb_r)
 
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(accent if self._brush_active else QColor(pal.recessed_bg if self._ui_style != "glass" else "#282c38"))
+            p.setBrush(accent if self._brush_active else parse_qcolor(pal.recessed_bg if self._ui_style != "glass" else "#282c38"))
             p.drawRoundedRect(self._tb_brush_rect, 5.0 if self._ui_style != "glass" else 7.0, 5.0 if self._ui_style != "glass" else 7.0)
-            p.setPen(QColor(pal.text_on_accent) if self._brush_active else tb_fg)
+            p.setPen(parse_qcolor(pal.text_on_accent) if self._brush_active else tb_fg)
             p.setFont(QFont("Segoe UI Symbol", 10))
             p.drawText(self._tb_brush_rect, Qt.AlignmentFlag.AlignCenter, "✎")
 
@@ -1222,7 +1223,7 @@ class ScreenshotPinController(QObject):
             win.apply_theme(theme)
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self._toast.apply_ui_style(style_id)
         for win in list(self._windows):
             win.apply_ui_style(style_id)

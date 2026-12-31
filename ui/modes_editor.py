@@ -39,9 +39,10 @@ from core.mode_switcher import (
     normalize_exe_name,
 )
 from i18n import tr
-from launcher_styles import resolve_style_palette
+from launcher_styles import get_base_style_id, resolve_style_palette
 from storage import AppItem
 from themes import ThemeSpec, get_theme
+from ui.media_fx import parse_qcolor
 from ui.flow_layout import FlowLayout
 from ui.widgets import GlassButton, GlassCheckBox
 from ui.win_glass import force_foreground_window, set_window_topmost
@@ -66,6 +67,7 @@ def _center_dialog(dlg: QDialog) -> None:
 
 
 def _common_dialog_qss(t: ThemeSpec, container_id: str, ui_style: str = "glass") -> str:
+    ui_style = get_base_style_id(ui_style)
     pal = resolve_style_palette(ui_style, t)
     if ui_style == "glass":
         bg_r, bg_g, bg_b = t.bg_top
@@ -193,7 +195,7 @@ class _IconPillButton(QPushButton):
         self.glyph = glyph
         self._selected = selected
         self._theme = theme or get_theme("violet")
-        self._ui_style = ui_style
+        self._ui_style = get_base_style_id(ui_style)
         self._hovered = False
         self.setFixedSize(30, 28)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -219,20 +221,20 @@ class _IconPillButton(QPushButton):
         t = self._theme
         pal = resolve_style_palette(self._ui_style, t)
         rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-        accent = QColor(pal.accent)
+        accent = parse_qcolor(pal.accent)
         r = 5.0 if self._ui_style == "obsidian" else (6.0 if self._ui_style == "tactile" else 8.0)
         if self._selected:
             p.setPen(QPen(accent, 1.5))
             p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 46 if pal.is_light else 64))
         elif self._hovered:
-            p.setPen(QPen(QColor(pal.border_hover), 1.0))
-            p.setBrush(QColor(pal.surface_hover))
+            p.setPen(QPen(parse_qcolor(pal.border_hover), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_hover))
         else:
-            p.setPen(QPen(QColor(pal.border), 1.0))
-            p.setBrush(QColor(pal.btn_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.setBrush(parse_qcolor(pal.btn_bg))
         p.drawRoundedRect(rect, r, r)
 
-        p.setPen(QColor(pal.text_primary))
+        p.setPen(parse_qcolor(pal.text_primary))
         p.setFont(QFont("Segoe UI Emoji", 10))
         p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.glyph)
 
@@ -248,7 +250,7 @@ class _ModeSidebarRow(QPushButton):
         self._launch_cnt = len(profile.launch_apps)
         self._active = active
         self._theme = theme
-        self._ui_style = ui_style
+        self._ui_style = get_base_style_id(ui_style)
         self._hovered = False
         self.setFixedHeight(52)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -284,13 +286,13 @@ class _ModeSidebarRow(QPushButton):
 
         if self._active:
             p.setPen(QPen(QColor(dot_c.red(), dot_c.green(), dot_c.blue(), 225), 1.6 if self._ui_style == "tactile" else 1.3))
-            p.setBrush(QColor(pal.surface_selected) if self._ui_style != "glass" else QColor(dot_c.red(), dot_c.green(), dot_c.blue(), 34 if t.is_light else 42))
+            p.setBrush(parse_qcolor(pal.surface_selected) if self._ui_style != "glass" else QColor(dot_c.red(), dot_c.green(), dot_c.blue(), 34 if t.is_light else 42))
         elif self._hovered:
-            p.setPen(QPen(QColor(pal.border_hover), 1.0))
-            p.setBrush(QColor(pal.surface_hover))
+            p.setPen(QPen(parse_qcolor(pal.border_hover), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_hover))
         else:
-            p.setPen(QPen(QColor(pal.border), 1.0) if self._ui_style == "tactile" else Qt.PenStyle.NoPen)
-            p.setBrush(QColor(pal.surface_bg) if self._ui_style != "glass" else (QColor(15, 23, 42, 6) if t.is_light else QColor(255, 255, 255, 8)))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0) if self._ui_style == "tactile" else Qt.PenStyle.NoPen)
+            p.setBrush(parse_qcolor(pal.surface_bg) if self._ui_style != "glass" else (QColor(15, 23, 42, 6) if t.is_light else QColor(255, 255, 255, 8)))
         p.drawRoundedRect(rect, r, r)
 
         # Colored icon badge
@@ -303,14 +305,14 @@ class _ModeSidebarRow(QPushButton):
         p.drawText(badge_r, Qt.AlignmentFlag.AlignCenter, self._icon)
 
         # Name
-        p.setPen(QColor(pal.text_primary))
+        p.setPen(parse_qcolor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold if self._active else QFont.Weight.Normal))
         elided = p.fontMetrics().elidedText(self._name, Qt.TextElideMode.ElideRight, self.width() - 52)
         p.drawText(QRectF(42.0, 8.0, self.width() - 50.0, 20.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
 
         # Compact counts
         sub = f"✕ {self._close_cnt}   •   ▶ {self._launch_cnt}"
-        p.setPen(QColor(pal.text_muted))
+        p.setPen(parse_qcolor(pal.text_muted))
         p.setFont(QFont("Segoe UI Variable", 8))
         p.drawText(QRectF(42.0, 28.0, self.width() - 50.0, 16.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub)
 
@@ -370,7 +372,7 @@ class _RunningProcessesPickerDialog(QDialog):
     def __init__(self, existing_exes: Set[str], theme: ThemeSpec, parent=None, ui_style: str = "glass") -> None:
         super().__init__(parent)
         self._theme = theme
-        self._ui_style = ui_style
+        self._ui_style = get_base_style_id(ui_style)
         pal = resolve_style_palette(ui_style, theme)
         self._existing = {e.lower() for e in existing_exes}
         self._checkboxes: List[Tuple[GlassCheckBox, str, str]] = []  # (cb, label, exe)
@@ -441,7 +443,7 @@ class _RunningProcessesPickerDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         self._btn_add = GlassButton(
             tr("modes_ed.add_selected", n=0),
-            accent=QColor(pal.accent),
+            accent=parse_qcolor(pal.accent),
             radius=11,
             font_size=9,
             bold=True,
@@ -501,7 +503,7 @@ class _LauncherAppsPickerDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self._theme = theme
-        self._ui_style = ui_style
+        self._ui_style = get_base_style_id(ui_style)
         pal = resolve_style_palette(ui_style, theme)
         self._existing = {p.lower() for p in existing_paths}
         self._checkboxes: List[Tuple[GlassCheckBox, AppItem]] = []
@@ -573,7 +575,7 @@ class _LauncherAppsPickerDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         self._btn_add = GlassButton(
             tr("modes_ed.add_selected", n=0),
-            accent=QColor(pal.accent),
+            accent=parse_qcolor(pal.accent),
             radius=11,
             font_size=9,
             bold=True,

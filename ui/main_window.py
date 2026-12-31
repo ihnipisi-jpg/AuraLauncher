@@ -50,7 +50,20 @@ from clipboard_manager import ClipboardManager
 from core.mode_switcher import ModeSwitcher
 from core.tray_controller import AuraTrayController
 from i18n import set_ui_lang, tr
-from launcher_styles import LauncherStyleSpec, get_launcher_style, resolve_style_palette
+from launcher_styles import (
+    CustomizationConfig,
+    LauncherStyleSpec,
+    get_active_customization,
+    get_base_style_id,
+    get_launcher_style,
+    get_style_display_name,
+    get_ui_font_css,
+    resolve_effective_theme,
+    resolve_style_palette,
+    scale_font_px,
+    set_active_customization,
+    set_custom_styles,
+)
 from process_tracker import (
     RunningWindowInfo,
     focus_window,
@@ -75,16 +88,18 @@ from storage import (
     create_item_from_path,
     extract_dominant_color,
 )
-from themes import ThemeSpec, get_theme
+from themes import ThemeSpec, get_theme, get_theme_display_name, set_custom_themes
 from ui.clipboard_overlay import ClipboardOverlay
+from ui.customization_studio import CustomizationStudioDialog
 from ui.flow_layout import FlowLayout
 from ui.live_translate import LiveTranslateController
+from ui.media_fx import get_wallpaper_pixmap, make_ui_font, paint_background_pattern, parse_qcolor
 from ui.mode_popup import ModeCornerPopup, ModeSwitchHudToast
 from ui.modes_editor import ModesEditorDialog
 from ui.screen_translate import ScreenTranslateOverlay
 from ui.screenshot_pin import ScreenshotPinController
 from ui.search_box import GlowingSearchInput
-from ui.style_picker import StylePickerDialog, StyleSwitcherButton
+from ui.style_picker import StyleSwitcherButton
 from ui.widgets import (
     AddEditDialog,
     AppCard,
@@ -136,8 +151,17 @@ class MainWindow(QMainWindow):
         self.storage = AppStorage()
         self.settings: AuraSettings = load_settings()
         set_ui_lang(self.settings.ui_language)
-        self._theme: ThemeSpec = get_theme(self.settings.theme)
-        self._ui_style: LauncherStyleSpec = get_launcher_style(self.settings.ui_style)
+        set_custom_themes(self.settings.custom_themes)
+        set_custom_styles(self.settings.custom_styles)
+        self._customization: CustomizationConfig = CustomizationConfig.from_dict(self.settings.customization)
+        set_active_customization(self._customization)
+        self._raw_theme: ThemeSpec = get_theme(self.settings.theme)
+        self._theme: ThemeSpec = resolve_effective_theme(self._raw_theme, self._customization)
+        self._ui_style_id: str = self.settings.ui_style
+        self._ui_style: LauncherStyleSpec = get_launcher_style(self._ui_style_id, self._customization)
+        self._last_typo_sig = None
+        self._last_layout_sig = self._customization.layout_signature()
+        self._last_base_style = self._ui_style.id
         self._mode_switcher = ModeSwitcher()
         self._tray_controller: Optional[AuraTrayController] = None
         self._active_category = "all"
@@ -181,7 +205,7 @@ class MainWindow(QMainWindow):
         self._aurora_phase = 0.0
 
         self.setWindowTitle("Aura Launcher")
-        self.resize(1100, 720)
+        self.resize(self._customization.window_width, self._customization.window_height)
         self.setMinimumSize(760, 520)
         # Lightweight Always-on-Top system overlay (hidden from Taskbar and Alt+Tab)
         self.setWindowFlags(
@@ -199,8 +223,13 @@ class MainWindow(QMainWindow):
         self._focus_loss_timer.timeout.connect(self._check_deferred_focus_loss)
 
         self._build_ui()
-        self._apply_theme(self.settings.theme, save=False)
-        self._apply_ui_style(self.settings.ui_style, save=False, rebuild_grid=False)
+        self._apply_customization(
+            self._customization,
+            style_id=self._ui_style_id,
+            theme_id=self.settings.theme,
+            save=False,
+            force_rebuild_grid=False,
+        )
         self._setup_tray()
 
         # Ensure native HWND exists immediately so hotkeys work even while hidden in tray!
@@ -226,7 +255,13 @@ class MainWindow(QMainWindow):
         self._clipboard_overlay.pin_image_requested.connect(self._screenshot_pin.pin_image)
         self._startup_toast = StartupToastWindow(tr("startup.ready"))
         self._startup_toast.apply_theme(self._theme)
-        self._apply_ui_style(self._ui_style.id, save=False, rebuild_grid=False)
+        self._apply_customization(
+            self._customization,
+            style_id=self._ui_style_id,
+            theme_id=self.settings.theme,
+            save=False,
+            force_rebuild_grid=False,
+        )
 
         # Auto-discover Steam, Discord, and games on first launch if library is empty
         if not self.storage.items:
@@ -382,12 +417,20 @@ class MainWindow(QMainWindow):
             return
         avail = screen.availableGeometry()
         x = avail.x() + (avail.width() - self.width()) // 2
-        y = avail.y() + (avail.height() - self.height()) // 2
+        pos_mode = self._customization.window_position
+        if pos_mode == "top":
+            y = avail.y() + 56
+        elif pos_mode == "bottom":
+            y = avail.bottom() - self.height() - 36
+        else:
+            y = avail.y() + (avail.height() - self.height()) // 2
+        y = max(avail.y() + 8, min(avail.bottom() - self.height() - 8, y))
         self._overlay_base_pos = QPoint(x, y)
         self.move(self._overlay_base_pos)
 
     def _step_overlay_fade(self, dt: float) -> bool:
-        speed = 18.0 if self._overlay_target > 0.5 else 22.0
+        mult = max(0.4, min(2.2, self._customization.anim_speed / 100.0))
+        speed = (18.0 if self._overlay_target > 0.5 else 22.0) * mult
         self._overlay_alpha = _damp(self._overlay_alpha, self._overlay_target, speed, dt)
         self._overlay_scale = _damp(self._overlay_scale, self._overlay_scale_target, speed, dt)
 
@@ -494,7 +537,7 @@ class MainWindow(QMainWindow):
     def _apply_window_backdrop(self) -> None:
         if not self._glass_applied:
             return
-        apply_window_backdrop(int(self.winId()), self._ui_style.id, self._theme)
+        apply_window_backdrop(int(self.winId()), self._ui_style_id, self._theme, self._customization)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -609,6 +652,7 @@ class MainWindow(QMainWindow):
         main_layout = QVBoxLayout(root)
         main_layout.setContentsMargins(26, 20, 26, 24)
         main_layout.setSpacing(18)
+        self._main_layout = main_layout
 
         # --- Top Bar: Brand + Live Search + Gear Settings + System Mini-Widget ---
         top_bar = QHBoxLayout()
@@ -781,6 +825,7 @@ class MainWindow(QMainWindow):
         # --- Animated Unfolding Theme Dropdown ---
         self.theme_dropdown = ThemeDropdownPanel(self.settings.theme, self)
         self.theme_dropdown.theme_selected.connect(lambda tid: self._apply_theme(tid, save=True))
+        self.theme_dropdown.customize_requested.connect(lambda: self._open_style_picker(initial_tab="colors"))
         self.theme_dropdown.closed.connect(lambda: self.btn_theme.setChecked(False))
 
         # --- Smooth 144 FPS Drag & Drop Overlay ---
@@ -795,132 +840,233 @@ class MainWindow(QMainWindow):
             self.theme_dropdown.fold()
 
     def _apply_theme(self, theme_id: str, save: bool = True) -> None:
-        self._theme = get_theme(theme_id)
-        if save:
-            self.settings.theme = self._theme.id
-            save_settings(self.settings)
-        self.theme_dropdown.set_theme_state(self._theme.id)
-        self._apply_styles()
-
-        pal = resolve_style_palette(self._ui_style.id, self._theme)
-        self.search_input.apply_theme(self._theme)
-        self.filter_tabs.apply_theme(self._theme)
-        if hasattr(self, "btn_style"):
-            self.btn_style.apply_theme(self._theme)
-        for btn in (self.btn_lang, self.btn_theme, self.btn_settings, self.empty_scan_btn, self.empty_btn):
-            btn.apply_theme(self._theme)
-            btn.set_light_mode(pal.is_light)
-        self.empty_scan_btn.set_accent(
-            QColor(pal.accent if self._ui_style.id != "glass" else "#6366f1")
+        self._apply_customization(
+            self._customization,
+            style_id=self._ui_style_id,
+            theme_id=theme_id,
+            save=save,
+            force_rebuild_grid=False,
         )
-        for card in self._cards:
-            card.apply_theme(self._theme)
-        self.sys_widget.apply_theme(self._theme)
-        self.logo_mark.apply_theme(self._theme)
-        self.empty_logo.apply_theme(self._theme)
-        self.toast.apply_theme(self._theme)
-        if hasattr(self, "drop_overlay"):
-            self.drop_overlay.apply_theme(self._theme)
-        if hasattr(self, "_clipboard_overlay"):
-            self._clipboard_overlay.apply_theme(self._theme)
-        if hasattr(self, "_screenshot_pin"):
-            self._screenshot_pin.apply_theme(self._theme)
-        if hasattr(self, "_translate_overlay"):
-            self._translate_overlay.apply_theme(self._theme)
-        if hasattr(self, "_live_translate"):
-            self._live_translate.apply_theme(self._theme)
-        if hasattr(self, "_startup_toast"):
-            self._startup_toast.apply_theme(self._theme)
-        if hasattr(self, "_mode_popup"):
-            self._mode_popup.apply_theme(self._theme)
-        if hasattr(self, "_mode_hud_toast"):
-            self._mode_hud_toast.apply_theme(self._theme)
-
-        if self._glass_applied:
-            self._apply_window_backdrop()
-        self.update()
         if save:
-            self.toast.show_message(tr("toast.theme", name=tr(f"theme.{self._theme.id}")))
+            self.toast.show_message(tr("toast.theme", name=get_theme_display_name(self._raw_theme.id)))
 
     def _apply_ui_style(self, style_id: str, save: bool = True, rebuild_grid: bool = True) -> None:
-        self._ui_style = get_launcher_style(style_id)
-        sid = self._ui_style.id
+        self._apply_customization(
+            self._customization,
+            style_id=style_id,
+            theme_id=self._raw_theme.id,
+            save=save,
+            force_rebuild_grid=rebuild_grid,
+        )
         if save:
-            self.settings.ui_style = sid
+            self.toast.show_message(tr("toast.style_switched", name=get_style_display_name(self._ui_style_id)))
+
+    def _apply_customization(
+        self,
+        cfg: CustomizationConfig,
+        *,
+        style_id: Optional[str] = None,
+        theme_id: Optional[str] = None,
+        save: bool = True,
+        force_rebuild_grid: bool = False,
+    ) -> None:
+        self._customization = cfg.clone()
+        set_active_customization(self._customization)
+
+        if style_id is not None:
+            self._ui_style_id = style_id
+        if theme_id is not None:
+            self._raw_theme = get_theme(theme_id)
+        self._theme = resolve_effective_theme(self._raw_theme, self._customization)
+        self._ui_style = get_launcher_style(self._ui_style_id, self._customization)
+        sid = self._ui_style.id  # base style id: glass | obsidian | tactile
+
+        if save:
+            self.settings.ui_style = self._ui_style_id
+            self.settings.theme = self._raw_theme.id
+            self.settings.customization = self._customization.to_dict()
+            self.settings.glass_opacity = max(20, min(100, self._customization.window_opacity))
             save_settings(self.settings)
 
-        # Clear glass ambient effects when switching to solid styles
-        if sid != "glass":
+        # Global QApplication font (only when typography actually changes)
+        typo_sig = self._customization.typography_signature()
+        if typo_sig != self._last_typo_sig:
+            self._last_typo_sig = typo_sig
+            app = QApplication.instance()
+            if app is not None:
+                app.setFont(make_ui_font(10, custom=self._customization))
+            self.btn_style.apply_language()
+
+        # Margins & window size
+        pad = self._customization.window_padding
+        if hasattr(self, "_main_layout"):
+            self._main_layout.setContentsMargins(pad, max(12, pad - 4), pad, pad)
+        if self.width() != self._customization.window_width or self.height() != self._customization.window_height:
+            screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+            tw = self._customization.window_width
+            th = self._customization.window_height
+            if screen is not None:
+                av = screen.availableGeometry()
+                tw = max(760, min(av.width() - 16, tw))
+                th = max(520, min(av.height() - 16, th))
+            self.resize(tw, th)
+            if self.isVisible():
+                self._center_on_active_screen()
+
+        # Chrome visibility toggles
+        self.logo_mark.setVisible(self._customization.show_logo)
+        self.btn_style.setVisible(self._customization.show_style_button)
+        self.btn_lang.setVisible(self._customization.show_lang_button)
+        self.btn_theme.setVisible(self._customization.show_theme_button)
+        self.filter_tabs.setVisible(self._customization.show_filter_tabs)
+        self.count_label.setVisible(self._customization.show_count_label)
+        self.sys_widget.setVisible(self._customization.show_sys_widget)
+        self.sys_widget.apply_customization(self._customization)
+
+        # Clear ambient card glow when disabled or non-glass
+        if sid != "glass" or not self._customization.enable_ambient_glow:
             self._hovered_card = None
             self._ambient_alpha = 0.0
             self._ambient_alpha_target = 0.0
             CLOCK_144.remove(self._step_ambient_glow)
 
-        self.logo_mark.set_ui_style(sid)
-        self.empty_logo.set_ui_style(sid)
-        self.search_input.set_ui_style(sid)
-        self.btn_style.set_ui_style(sid)
-        self.filter_tabs.set_ui_style(sid)
-        self.sys_widget.set_ui_style(sid)
-        self.toast.set_ui_style(sid)
-        self.theme_dropdown.set_ui_style(sid)
-        if hasattr(self, "drop_overlay"):
-            self.drop_overlay.set_ui_style(sid)
-
-        pal = resolve_style_palette(sid, self._theme)
+        pal = resolve_style_palette(self._ui_style_id, self._raw_theme, self._customization)
         eff_light = pal.is_light
+
+        self.theme_dropdown.set_ui_style(self._ui_style_id)
+        self.theme_dropdown.set_theme_state(self._raw_theme.id)
+        self.search_input.set_ui_style(self._ui_style_id)
+        self.search_input.apply_theme(self._theme)
+        self.filter_tabs.set_ui_style(self._ui_style_id)
+        self.filter_tabs.apply_theme(self._theme)
+        self.btn_style.set_ui_style(self._ui_style_id)
+        self.btn_style.apply_theme(self._theme)
         for btn in (self.btn_lang, self.btn_theme, self.btn_settings, self.empty_scan_btn, self.empty_btn):
             btn.apply_theme(self._theme)
-            btn.set_ui_style(sid)
+            btn.set_ui_style(self._ui_style_id)
             btn.set_light_mode(eff_light)
-
-        self.empty_scan_btn.set_accent(QColor(pal.accent if sid != "glass" else "#6366f1"))
-
+        self.empty_scan_btn.set_accent(parse_qcolor(pal.accent if sid != "glass" else "#6366f1"))
+        self.sys_widget.set_ui_style(self._ui_style_id)
+        self.sys_widget.apply_theme(self._theme)
+        self.logo_mark.set_ui_style(self._ui_style_id)
+        self.logo_mark.apply_theme(self._theme)
+        self.empty_logo.set_ui_style(self._ui_style_id)
+        self.empty_logo.apply_theme(self._theme)
+        self.toast.set_ui_style(self._ui_style_id)
+        self.toast.apply_theme(self._theme)
+        if hasattr(self, "drop_overlay"):
+            self.drop_overlay.set_ui_style(self._ui_style_id)
+            self.drop_overlay.apply_theme(self._theme)
         if hasattr(self, "_clipboard_overlay"):
-            self._clipboard_overlay.apply_ui_style(sid)
+            self._clipboard_overlay.apply_ui_style(self._ui_style_id)
+            self._clipboard_overlay.apply_theme(self._theme)
         if hasattr(self, "_screenshot_pin"):
-            self._screenshot_pin.apply_ui_style(sid)
+            self._screenshot_pin.apply_ui_style(self._ui_style_id)
+            self._screenshot_pin.apply_theme(self._theme)
         if hasattr(self, "_translate_overlay"):
-            self._translate_overlay.apply_ui_style(sid)
+            self._translate_overlay.apply_ui_style(self._ui_style_id)
+            self._translate_overlay.apply_theme(self._theme)
         if hasattr(self, "_live_translate"):
-            self._live_translate.apply_ui_style(sid)
+            self._live_translate.apply_ui_style(self._ui_style_id)
+            self._live_translate.apply_theme(self._theme)
         if hasattr(self, "_startup_toast"):
-            self._startup_toast.apply_ui_style(sid)
+            self._startup_toast.apply_ui_style(self._ui_style_id)
+            self._startup_toast.apply_theme(self._theme)
         if hasattr(self, "_mode_popup"):
-            self._mode_popup.apply_ui_style(sid)
+            self._mode_popup.apply_ui_style(self._ui_style_id)
+            self._mode_popup.apply_theme(self._theme)
         if hasattr(self, "_mode_hud_toast"):
-            self._mode_hud_toast.apply_ui_style(sid)
+            self._mode_hud_toast.apply_ui_style(self._ui_style_id)
+            self._mode_hud_toast.apply_theme(self._theme)
 
         self.flow_layout.set_spacing(self._ui_style.grid_h_spacing, self._ui_style.grid_v_spacing)
         self._apply_styles()
         self._apply_window_backdrop()
-        if rebuild_grid:
+
+        layout_sig = self._customization.layout_signature()
+        need_rebuild = force_rebuild_grid or (layout_sig != self._last_layout_sig) or (sid != self._last_base_style)
+        self._last_layout_sig = layout_sig
+        self._last_base_style = sid
+        if need_rebuild:
             self._last_rendered_ids.clear()
             self._refresh_grid(animate=False, force=True)
+        else:
+            for card in self._cards:
+                card.apply_theme(self._theme)
+                card.apply_ui_style(self._ui_style_id)
         self.update()
-        if save:
-            self.toast.show_message(tr("toast.style_switched", name=tr(f"style.{sid}.name")))
 
-    def _open_style_picker(self) -> None:
+    def _open_style_picker(self, initial_tab: str = "styles") -> None:
         if hasattr(self, "theme_dropdown") and self.theme_dropdown.is_open():
             self.theme_dropdown.fold()
             self.btn_theme.setChecked(False)
-        original_style = self._ui_style.id
+        orig_style = self._ui_style_id
+        orig_theme = self._raw_theme.id
+        orig_cfg = self._customization.clone()
+        orig_custom_styles = [dict(x) for x in self.settings.custom_styles]
+        orig_custom_themes = [dict(x) for x in self.settings.custom_themes]
+
         self._set_modal_active(True)
         try:
-            dlg = StylePickerDialog(
-                current_style=original_style,
-                theme=self._theme,
+            dlg = CustomizationStudioDialog(
+                current_style=orig_style,
+                current_theme=orig_theme,
+                customization=orig_cfg,
+                custom_styles=orig_custom_styles,
+                custom_themes=orig_custom_themes,
+                initial_tab=initial_tab,
                 parent=self,
             )
-            dlg.style_previewed.connect(
-                lambda sid: self._apply_ui_style(sid, save=False, rebuild_grid=True)
-            )
+
+            def _on_live_preview(sid: str, tid: str, cfg_dict: dict) -> None:
+                self._apply_customization(
+                    CustomizationConfig.from_dict(cfg_dict),
+                    style_id=sid,
+                    theme_id=tid,
+                    save=False,
+                    force_rebuild_grid=False,
+                )
+
+            def _on_styles_upd(items: list) -> None:
+                self.settings.custom_styles = [dict(x) for x in items]
+                set_custom_styles(self.settings.custom_styles)
+
+            def _on_themes_upd(items: list) -> None:
+                self.settings.custom_themes = [dict(x) for x in items]
+                set_custom_themes(self.settings.custom_themes)
+                self.theme_dropdown.rebuild_themes()
+
+            dlg.preview_changed.connect(_on_live_preview)
+            dlg.custom_styles_updated.connect(_on_styles_upd)
+            dlg.custom_themes_updated.connect(_on_themes_upd)
+
             if dlg.exec():
-                self._apply_ui_style(dlg.selected_style(), save=True, rebuild_grid=True)
+                self.settings.custom_styles = dlg.get_custom_styles()
+                self.settings.custom_themes = dlg.get_custom_themes()
+                set_custom_styles(self.settings.custom_styles)
+                set_custom_themes(self.settings.custom_themes)
+                self.theme_dropdown.rebuild_themes()
+                self._apply_customization(
+                    dlg.get_customization(),
+                    style_id=dlg.selected_style(),
+                    theme_id=dlg.selected_theme(),
+                    save=True,
+                    force_rebuild_grid=True,
+                )
+                self.toast.show_message(tr("studio.toast_applied"))
             else:
-                if self._ui_style.id != original_style:
-                    self._apply_ui_style(original_style, save=False, rebuild_grid=True)
+                self.settings.custom_styles = orig_custom_styles
+                self.settings.custom_themes = orig_custom_themes
+                set_custom_styles(orig_custom_styles)
+                set_custom_themes(orig_custom_themes)
+                self.theme_dropdown.rebuild_themes()
+                self._apply_customization(
+                    orig_cfg,
+                    style_id=orig_style,
+                    theme_id=orig_theme,
+                    save=False,
+                    force_rebuild_grid=True,
+                )
         finally:
             self._set_modal_active(False)
 
@@ -988,7 +1134,7 @@ class MainWindow(QMainWindow):
     def _apply_styles(self) -> None:
         t = self._theme
         sid = self._ui_style.id
-        pal = resolve_style_palette(sid, t)
+        pal = resolve_style_palette(self._ui_style_id, self._raw_theme, self._customization)
         sb_bg = pal.sb_bg
         sb_handle = pal.sb_handle
         sb_hover = pal.sb_hover
@@ -997,6 +1143,8 @@ class MainWindow(QMainWindow):
         title_col = pal.text_primary
         sub_col = pal.text_muted
         accent_col = pal.accent
+        font_css = get_ui_font_css(self._customization)
+        mono_css = get_ui_font_css(self._customization, mono=(self._customization.mono_meta or sid == "tactile"))
         self.setStyleSheet(
             f"""
             #rootWidget, #gridContainer, #cardScroll {{
@@ -1004,19 +1152,20 @@ class MainWindow(QMainWindow):
             }}
             #logoIcon {{
                 color: {accent_col};
-                font-size: 20px;
+                font-size: {scale_font_px(20, self._customization)}px;
             }}
             #brandTitle {{
                 color: {title_col};
-                font-family: "Segoe UI Variable", "Segoe UI";
-                font-size: 16px;
+                font-family: {font_css};
+                font-size: {scale_font_px(16, self._customization)}px;
                 font-weight: 700;
                 letter-spacing: 4px;
             }}
             #countLabel {{
                 color: {count_col};
-                font-family: {"'Cascadia Mono', 'Consolas', monospace" if sid == "tactile" else "'Segoe UI Variable', 'Segoe UI'"};
-                font-size: {"11px" if sid == "tactile" else "12px"};
+                font-family: {mono_css};
+                font-size: {scale_font_px(11 if sid == "tactile" else 12, self._customization)}px;
+                font-weight: {pal.font_weight};
             }}
             #emptyIcon {{
                 color: {accent_col};
@@ -1024,14 +1173,15 @@ class MainWindow(QMainWindow):
             }}
             #emptyTitle {{
                 color: {title_col};
-                font-family: "Segoe UI Variable", "Segoe UI";
-                font-size: 20px;
-                font-weight: 600;
+                font-family: {font_css};
+                font-size: {scale_font_px(20, self._customization)}px;
+                font-weight: 700;
             }}
             #emptySub {{
                 color: {sub_col};
-                font-family: "Segoe UI Variable", "Segoe UI";
-                font-size: 13px;
+                font-family: {font_css};
+                font-size: {scale_font_px(13, self._customization)}px;
+                font-weight: {pal.font_weight};
             }}
             QScrollBar:vertical {{
                 background: {sb_bg};
@@ -1323,118 +1473,121 @@ class MainWindow(QMainWindow):
         self._grid_nav_active = False
         self._refresh_grid(animate=True, fast=True, force=False)
 
-    # --- Clean Smooth Window Background (3 distinct launcher styles) ---
+    # --- Clean Smooth Window Background (supports all 3 styles, backdrops, patterns, wallpaper, color grading) ---
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        cfg = self._customization
         sid = self._ui_style.id
-        if sid == "obsidian":
-            pal = resolve_style_palette("obsidian", self._theme)
-            rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-            radius = self._ui_style.window_radius
-            clip = QPainterPath()
-            clip.addRoundedRect(rect, radius, radius)
-            p.setClipPath(clip)
+        pal = resolve_style_palette(self._ui_style_id, self._raw_theme, cfg)
+        t = self._theme
+        radius = float(pal.window_radius)
+        bw = pal.border_width
 
-            base_grad = QLinearGradient(0, 0, 0, self.height())
-            base_grad.setColorAt(0.0, QColor(pal.window_bg))
-            base_grad.setColorAt(1.0, QColor(pal.window_bg_bot))
-            p.fillRect(rect, base_grad)
-
-            hdr = QRectF(0.0, 0.0, self.width(), 72.0)
-            p.fillRect(hdr, QColor(pal.header_bg))
-            p.setPen(QPen(QColor(pal.divider), 1.0))
-            p.drawLine(QPointF(0.0, hdr.bottom()), QPointF(self.width(), hdr.bottom()))
-
-            p.setClipping(False)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(pal.border), 1.0))
-            p.drawRoundedRect(rect, radius, radius)
-            p.setPen(QPen(QColor(pal.border_hover), 1.0))
-            p.drawLine(QPointF(radius, 0.8), QPointF(self.width() - radius, 0.8))
-            return
-
-        if sid == "tactile":
-            pal = resolve_style_palette("tactile", self._theme)
-            rect = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
-            radius = self._ui_style.window_radius
-            clip = QPainterPath()
-            clip.addRoundedRect(rect, radius, radius)
-            p.setClipPath(clip)
-
-            base_grad = QLinearGradient(0, 0, 0, self.height())
-            base_grad.setColorAt(0.0, QColor(pal.window_bg))
-            base_grad.setColorAt(1.0, QColor(pal.window_bg_bot))
-            p.fillRect(rect, base_grad)
-
-            hdr = QRectF(0.0, 0.0, self.width(), 74.0)
-            p.fillRect(hdr, QColor(pal.header_bg))
-
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(pal.dot_color))
-            step = 18
-            y = int(hdr.bottom()) + 14
-            while y < self.height() - 8:
-                x = 18
-                while x < self.width() - 8:
-                    p.drawEllipse(QPointF(float(x), float(y)), 1.05, 1.05)
-                    x += step
-                y += step
-
-            p.setPen(QPen(QColor(pal.divider), 1.5))
-            p.drawLine(QPointF(0.0, hdr.bottom()), QPointF(self.width(), hdr.bottom()))
-
-            p.setClipping(False)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(QColor(pal.border), 2.0))
-            p.drawRoundedRect(rect, radius, radius)
-            return
-
-        if abs(self._overlay_scale - 1.0) > 0.001:
+        if sid == "glass" and abs(self._overlay_scale - 1.0) > 0.001:
             cx, cy = self.width() * 0.5, self.height() * 0.5
             p.translate(cx, cy)
             p.scale(self._overlay_scale, self._overlay_scale)
             p.translate(-cx, -cy)
 
         rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        radius = 8
-
         clip = QPainterPath()
         clip.addRoundedRect(rect, radius, radius)
         p.setClipPath(clip)
 
-        t = self._theme
-        if t.is_light:
-            alpha_top = max(175, min(245, int(round(145 + self.settings.glass_opacity * 1.1))))
-            alpha_bot = max(185, min(250, int(round(160 + self.settings.glass_opacity * 1.0))))
+        # Opacity mapping based on backdrop mode
+        bmode = pal.backdrop_mode
+        if bmode in ("solid", "gradient"):
+            alpha_top = 255
+            alpha_bot = 255
+        elif bmode == "translucent":
+            alpha_top = max(60, min(245, int(round(cfg.window_opacity * 2.4))))
+            alpha_bot = max(75, min(250, int(round(cfg.window_opacity * 2.45))))
+        elif bmode == "wallpaper":
+            alpha_top = 248
+            alpha_bot = 252
+        elif t.is_light:
+            alpha_top = max(175, min(245, int(round(145 + cfg.window_opacity * 1.1))))
+            alpha_bot = max(185, min(250, int(round(160 + cfg.window_opacity * 1.0))))
         else:
-            alpha_top = max(20, min(220, int(round(self.settings.glass_opacity * 1.44))))
-            alpha_bot = max(30, min(240, int(round(self.settings.glass_opacity * 1.96))))
-        base_grad = QLinearGradient(0, 0, 0, self.height())
-        base_grad.setColorAt(0.0, QColor(*t.bg_top, alpha_top))
-        base_grad.setColorAt(1.0, QColor(*t.bg_bot, alpha_bot))
-        p.fillRect(rect, base_grad)
+            alpha_top = max(20, min(220, int(round(cfg.window_opacity * 1.44))))
+            alpha_bot = max(30, min(240, int(round(cfg.window_opacity * 1.96))))
 
-        blob1_a = 24 if t.is_light else 36
-        blob2_a = 20 if t.is_light else 28
-        blob1 = QRadialGradient(QPointF(self.width() * 0.14, self.height() * 0.10), self.width() * 0.45)
-        blob1.setColorAt(0.0, QColor(*t.blob1, blob1_a))
-        blob1.setColorAt(1.0, QColor(*t.blob1, 0))
-        p.fillRect(rect, blob1)
+        # 1. Base fill / angled gradient
+        c_top = parse_qcolor(pal.window_bg)
+        c_top.setAlpha(alpha_top)
+        c_bot = parse_qcolor(pal.window_bg_bot)
+        c_bot.setAlpha(alpha_bot)
+        if bmode == "gradient" or sid == "glass":
+            ang = math.radians(cfg.bg_gradient_angle)
+            dx = math.cos(ang) * self.width() * 0.5
+            dy = math.sin(ang) * self.height() * 0.5
+            ctr = rect.center()
+            base_grad = QLinearGradient(ctr.x() - dx, ctr.y() - dy, ctr.x() + dx, ctr.y() + dy)
+            base_grad.setColorAt(0.0, c_top)
+            base_grad.setColorAt(1.0, c_bot)
+            p.fillRect(rect, base_grad)
+        else:
+            base_grad = QLinearGradient(0, 0, 0, self.height())
+            base_grad.setColorAt(0.0, c_top)
+            base_grad.setColorAt(1.0, c_bot)
+            p.fillRect(rect, base_grad)
 
-        blob2 = QRadialGradient(QPointF(self.width() * 0.88, self.height() * 0.86), self.width() * 0.44)
-        blob2.setColorAt(0.0, QColor(*t.blob2, blob2_a))
-        blob2.setColorAt(1.0, QColor(*t.blob2, 0))
-        p.fillRect(rect, blob2)
+        # 2. Custom Wallpaper (if set & backdrop is wallpaper or translucent overlay)
+        if bmode == "wallpaper" and cfg.bg_image_path:
+            wp = get_wallpaper_pixmap(cfg.bg_image_path, int(self.width()), int(self.height()), cfg)
+            if wp is not None:
+                p.save()
+                p.setOpacity(max(0.1, min(1.0, cfg.bg_image_opacity / 100.0)))
+                p.drawPixmap(rect.toRect(), wp)
+                p.restore()
+                if cfg.bg_image_dim > 0:
+                    dim_c = QColor(0, 0, 0, int(round(255 * (cfg.bg_image_dim / 100.0))))
+                    p.fillRect(rect, dim_c)
 
-        # Adaptive Ambient Glow from hovered card's dominant color (subtle, theme-safe)
-        if self._ambient_alpha > 0.005:
+        # 3. Header bar for Obsidian / Tactile structural styles
+        hdr_bottom = 0.0
+        if sid in ("obsidian", "tactile"):
+            hdr_h = 74.0 if sid == "tactile" else 72.0
+            hdr = QRectF(0.0, 0.0, self.width(), hdr_h)
+            hdr_c = parse_qcolor(pal.header_bg)
+            if bmode in ("acrylic", "translucent", "wallpaper"):
+                hdr_c.setAlpha(min(hdr_c.alpha(), 195))
+            p.fillRect(hdr, hdr_c)
+            p.setPen(QPen(parse_qcolor(pal.divider), 1.5 if sid == "tactile" else 1.0))
+            p.drawLine(QPointF(0.0, hdr.bottom()), QPointF(self.width(), hdr.bottom()))
+            hdr_bottom = hdr.bottom()
+
+        # 4. Background Pattern
+        eff_pat = cfg.bg_pattern if cfg.bg_pattern != "auto" else ("dots" if sid == "tactile" else "none")
+        if eff_pat != "none":
+            pat_rect = QRectF(0.0, hdr_bottom, self.width(), self.height() - hdr_bottom)
+            pat_op = cfg.bg_pattern_opacity if cfg.bg_pattern != "auto" else 70
+            paint_background_pattern(p, pat_rect, eff_pat, parse_qcolor(pal.dot_color), pat_op, cfg.bg_pattern_spacing)
+
+        # 5. Ambient Blobs
+        if cfg.enable_bg_blobs and (sid == "glass" or bmode == "acrylic"):
+            blob1_a = 24 if pal.is_light else 36
+            blob2_a = 20 if pal.is_light else 28
+            blob1 = QRadialGradient(QPointF(self.width() * 0.14, self.height() * 0.10), self.width() * 0.45)
+            blob1.setColorAt(0.0, QColor(*t.blob1, blob1_a))
+            blob1.setColorAt(1.0, QColor(*t.blob1, 0))
+            p.fillRect(rect, blob1)
+
+            blob2 = QRadialGradient(QPointF(self.width() * 0.88, self.height() * 0.86), self.width() * 0.44)
+            blob2.setColorAt(0.0, QColor(*t.blob2, blob2_a))
+            blob2.setColorAt(1.0, QColor(*t.blob2, 0))
+            p.fillRect(rect, blob2)
+
+        # 6. Adaptive Ambient Glow from hovered card's dominant color
+        if cfg.enable_ambient_glow and self._ambient_alpha > 0.005:
             amb_r = max(0, min(255, int(round(self._ambient_r))))
             amb_g = max(0, min(255, int(round(self._ambient_g))))
             amb_b = max(0, min(255, int(round(self._ambient_b))))
-            peak_a = int(round((30 if t.is_light else 48) * self._ambient_alpha))
-            mid_a = int(round((14 if t.is_light else 22) * self._ambient_alpha))
+            glow_mult = cfg.ambient_glow_intensity / 100.0
+            peak_a = min(200, int(round((30 if pal.is_light else 48) * self._ambient_alpha * glow_mult)))
+            mid_a = min(120, int(round((14 if pal.is_light else 22) * self._ambient_alpha * glow_mult)))
             amb_rad = max(self.width(), self.height()) * 0.58
             amb_grad = QRadialGradient(self._ambient_pos, amb_rad)
             amb_grad.setColorAt(0.0, QColor(amb_r, amb_g, amb_b, peak_a))
@@ -1442,10 +1595,14 @@ class MainWindow(QMainWindow):
             amb_grad.setColorAt(1.0, QColor(amb_r, amb_g, amb_b, 0))
             p.fillRect(rect, amb_grad)
 
+        # 7. Crisp Window Border
         p.setClipping(False)
-        p.setPen(QPen(QColor(*t.border_rgba), 1.2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, radius, radius)
+        if bw > 0.05 and pal.border_opacity > 0.01:
+            bd = parse_qcolor(pal.border)
+            bd.setAlpha(int(round(bd.alpha() * pal.border_opacity)))
+            p.setPen(QPen(bd, bw))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, radius, radius)
 
     # --- Frameless Window Dragging & 8-Direction Resizing ---
     def _resize_edges_at(self, pt: QPoint) -> Qt.Edge:
@@ -1673,7 +1830,7 @@ class MainWindow(QMainWindow):
                 is_running=is_running,
                 selected=(idx == 0),
                 theme=self._theme,
-                ui_style=self._ui_style.id,
+                ui_style=self._ui_style_id,
                 card_index=idx + 1,
             )
             card.installEventFilter(self)
@@ -1705,7 +1862,7 @@ class MainWindow(QMainWindow):
                 autostart_enabled=is_autostart_enabled(),
                 parent=self,
                 theme=self._theme,
-                ui_style=self._ui_style.id,
+                ui_style=self._ui_style_id,
             )
 
             def _want_style_picker() -> None:
@@ -1717,7 +1874,14 @@ class MainWindow(QMainWindow):
                 old_lang = self.settings.ui_language
                 new_settings, autostart_on = dlg.get_values()
                 self.settings = new_settings
-                save_settings(self.settings)
+                self._customization = CustomizationConfig.from_dict(self.settings.customization)
+                self._apply_customization(
+                    self._customization,
+                    style_id=self.settings.ui_style,
+                    theme_id=self.settings.theme,
+                    save=True,
+                    force_rebuild_grid=False,
+                )
                 set_autostart(autostart_on)
                 if hasattr(self, "_tray_autostart_act"):
                     self._tray_autostart_act.setChecked(is_autostart_enabled())

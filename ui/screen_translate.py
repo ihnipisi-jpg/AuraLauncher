@@ -30,9 +30,10 @@ from PyQt6.QtWidgets import (
 
 from ai_assistant import ask_gemini, generate_screenshot_questions
 from i18n import get_short_language_name, tr
-from launcher_styles import resolve_style_palette
+from launcher_styles import get_base_style_id, resolve_style_palette
 from ocr_translate import recognize_text_windows_ocr, translate_to_russian
 from themes import ThemeSpec, get_theme
+from ui.media_fx import parse_qcolor
 from ui.flow_layout import FlowLayout
 from ui.widgets import AuraLogoWidget, CLOCK_144, GlassButton, LanguageComboBox, _damp, render_themed_logo_pixmap
 
@@ -486,7 +487,7 @@ class _AiAssistantPopup(QWidget):
         self.collapse()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -692,13 +693,13 @@ class _AiAssistantPopup(QWidget):
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", t)
-            p.setPen(QPen(QColor(pal.accent), 1.1))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.accent), 1.1))
+            p.setBrush(parse_qcolor(pal.window_bg))
             p.drawRoundedRect(rect, 7, 7)
         elif self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", t)
-            p.setPen(QPen(QColor(pal.border), 2.0))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 2.0))
+            p.setBrush(parse_qcolor(pal.window_bg))
             p.drawRoundedRect(rect, 10, 10)
         else:
             border_q = QColor(t.accent)
@@ -979,7 +980,7 @@ class _TranslationPopup(QWidget):
         self._refresh_history_ui()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -1393,15 +1394,15 @@ class _TranslationPopup(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        border_q = QColor(pal.accent)
+        border_q = parse_qcolor(pal.accent)
         swatch2_q = QColor(t.swatch2)
         popup_r = 7.0 if self._ui_style == "obsidian" else (10.0 if self._ui_style == "tactile" else 16.0)
         if self._ui_style == "obsidian":
             p.setPen(QPen(border_q, 1.1))
-            p.setBrush(QColor(pal.window_bg))
+            p.setBrush(parse_qcolor(pal.window_bg))
         elif self._ui_style == "tactile":
-            p.setPen(QPen(QColor(pal.border), 2.0))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 2.0))
+            p.setBrush(parse_qcolor(pal.window_bg))
         else:
             p.setPen(QPen(QColor(border_q.red(), border_q.green(), border_q.blue(), 180), 1.4))
             p.setBrush(QColor(*t.bg_top, 244 if t.is_light else 238))
@@ -1497,7 +1498,7 @@ class ScreenTranslateOverlay(QWidget):
         self.update()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self._popup.apply_ui_style(style_id)
         self._ai_popup.apply_ui_style(style_id)
         self.update()
@@ -1936,14 +1937,14 @@ class ScreenTranslateOverlay(QWidget):
             p.setPen(QPen(QColor(*t.border_rgba), 1.2))
             p.setBrush(QColor(*t.bg_top, 238 if t.is_light else 220))
         else:
-            p.setPen(QPen(QColor(pal.border), 1.8 if self._ui_style == "tactile" else 1.0))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.8 if self._ui_style == "tactile" else 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
         p.drawRoundedRect(pill_rect, pill_r, pill_r)
 
         logo_pm = render_themed_logo_pixmap(18, t, glow=False, ui_style=self._ui_style)
         p.drawPixmap(int(pill_rect.left() + 14), int(pill_rect.top() + (pill_h - 18) / 2), logo_pm)
 
-        p.setPen(QColor(pal.text_primary))
+        p.setPen(parse_qcolor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold))
         p.drawText(
             pill_rect.adjusted(26, 0, -10, 0),

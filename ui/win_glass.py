@@ -170,13 +170,23 @@ def disable_windows_glass(hwnd: int, corner_pref: int = 3, dark_mode: bool = Tru
         pass
 
 
-def apply_window_backdrop(hwnd: int, style_id: str, theme) -> None:
-    """Apply the correct DWM/Acrylic backdrop for a (ui_style, theme) pair without recreating HWND."""
+def apply_window_backdrop(hwnd: int, style_id: str, theme, custom=None) -> None:
+    """Apply the correct DWM/Acrylic backdrop for a (ui_style, theme, custom) tuple without recreating HWND."""
     from launcher_styles import resolve_style_palette
 
-    pal = resolve_style_palette(style_id, theme)
+    pal = resolve_style_palette(style_id, theme, custom)
     if pal.uses_acrylic:
-        enable_windows_glass(hwnd, tint_abgr=theme.acrylic_tint_abgr, dark_mode=pal.dwm_dark_mode)
+        enable_windows_glass(hwnd, tint_abgr=pal.acrylic_tint_abgr, dark_mode=pal.dwm_dark_mode)
+        try:
+            corner = ctypes.c_int(int(pal.dwm_corner_pref))
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                wintypes.HWND(hwnd),
+                33,  # DWMWA_WINDOW_CORNER_PREFERENCE
+                ctypes.byref(corner),
+                ctypes.sizeof(corner),
+            )
+        except Exception:
+            pass
     else:
         disable_windows_glass(hwnd, corner_pref=pal.dwm_corner_pref, dark_mode=pal.dwm_dark_mode)
 

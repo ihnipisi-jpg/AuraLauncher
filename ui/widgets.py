@@ -56,10 +56,27 @@ from PyQt6.QtWidgets import (
 
 from ai_assistant import get_gemini_models_localized
 from i18n import GOOGLE_TRANSLATE_LANGUAGES, SUPPORTED_UI_LANGUAGES, format_file_count, tr
-from launcher_styles import get_launcher_style, resolve_style_palette
+from launcher_styles import (
+    CustomizationConfig,
+    get_active_customization,
+    get_base_style_id,
+    get_launcher_style,
+    get_style_display_name,
+    get_ui_font_css,
+    resolve_card_layout_mode,
+    resolve_style_palette,
+    scale_font_px,
+)
 from settings_manager import AuraSettings
 from storage import APP_EXTENSIONS, AppItem, DATA_DIR, guess_category
-from themes import THEMES_LIST, ThemeSpec, get_theme
+from themes import THEMES_LIST, ThemeSpec, get_all_themes, get_theme, get_theme_display_name
+from ui.media_fx import (
+    parse_qcolor,
+    build_icon_clip_path,
+    make_ui_font,
+    process_cover_pixmap,
+    process_icon_pixmap,
+)
 from ui.win_glass import force_foreground_window, set_window_topmost
 
 
@@ -152,16 +169,17 @@ def render_themed_logo_pixmap(
     p.drawPixmap(sx, sy, scaled)
 
     # Tint pure letters to match each UI style / theme cleanly (no background fill)
+    base_sid = get_base_style_id(ui_style)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
     grad = QLinearGradient(0, 0, px_w, 0)
-    if ui_style == "obsidian":
-        pal = resolve_style_palette("obsidian", theme)
-        grad.setColorAt(0.0, QColor(pal.text_primary))
-        grad.setColorAt(1.0, QColor(pal.accent))
-    elif ui_style == "tactile":
-        pal = resolve_style_palette("tactile", theme)
-        grad.setColorAt(0.0, QColor(pal.text_primary))
-        grad.setColorAt(1.0, QColor(pal.text_primary))
+    if base_sid == "obsidian":
+        pal = resolve_style_palette(ui_style, theme)
+        grad.setColorAt(0.0, parse_qcolor(pal.text_primary))
+        grad.setColorAt(1.0, parse_qcolor(pal.accent))
+    elif base_sid == "tactile":
+        pal = resolve_style_palette(ui_style, theme)
+        grad.setColorAt(0.0, parse_qcolor(pal.text_primary))
+        grad.setColorAt(1.0, parse_qcolor(pal.text_primary))
     elif theme.is_light:
         grad.setColorAt(0.0, QColor("#0f172a"))
         grad.setColorAt(1.0, QColor(theme.accent))
@@ -192,8 +210,9 @@ class AuraLogoWidget(QLabel):
         self.apply_theme(self._theme)
 
     def set_ui_style(self, style_id: str) -> None:
-        if self._ui_style != style_id:
-            self._ui_style = style_id
+        base_sid = get_base_style_id(style_id)
+        if self._ui_style != base_sid:
+            self._ui_style = base_sid
             self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -290,11 +309,10 @@ class GlassButton(QPushButton):
         self._active = 1.0 if self.isChecked() else 0.0
         self._active_target = self._active
         self._extra_scale: float = 1.0
+        self._base_font_size = font_size
+        self._is_bold = bold
 
-        f = QFont("Segoe UI Variable", font_size)
-        if bold:
-            f.setWeight(QFont.Weight.DemiBold)
-        self.setFont(f)
+        self.setFont(make_ui_font(font_size, demibold=bold))
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setFlat(True)
 
@@ -306,12 +324,14 @@ class GlassButton(QPushButton):
             self.update()
 
     def set_ui_style(self, style_id: str) -> None:
-        if self._ui_style != style_id:
-            self._ui_style = style_id
+        base_sid = get_base_style_id(style_id)
+        if self._ui_style != base_sid:
+            self._ui_style = base_sid
             self.update()
 
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
+        self.setFont(make_ui_font(self._base_font_size, demibold=self._is_bold))
         self.update()
 
     def set_accent(self, accent: Optional[QColor]) -> None:
@@ -375,7 +395,8 @@ class GlassButton(QPushButton):
 
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", self._theme)
-            r = min(6.0, float(self._radius))
+            cust_r = get_active_customization().control_radius
+            r = float(cust_r) if cust_r >= 0 else min(6.0, float(self._radius))
             scale = (1.0 - self._press * 0.02) * self._extra_scale
             p.translate(self.width() / 2, self.height() / 2)
             p.scale(scale, scale)
@@ -398,15 +419,15 @@ class GlassButton(QPushButton):
                     text_col = QColor("#991b1b") if pal.is_light else QColor("#fca5a5")
             else:
                 if self._active > 0.5:
-                    bg = QColor(pal.btn_active)
-                    border = QColor(pal.accent)
+                    bg = parse_qcolor(pal.btn_active)
+                    border = parse_qcolor(pal.accent)
                 elif self._hover > 0.2:
-                    bg = QColor(pal.btn_hover)
-                    border = QColor(pal.border_hover)
+                    bg = parse_qcolor(pal.btn_hover)
+                    border = parse_qcolor(pal.border_hover)
                 else:
-                    bg = QColor(pal.btn_bg)
-                    border = QColor(pal.btn_border)
-                text_col = QColor(pal.text_primary)
+                    bg = parse_qcolor(pal.btn_bg)
+                    border = parse_qcolor(pal.btn_border)
+                text_col = parse_qcolor(pal.text_primary)
 
             p.setBrush(bg)
             p.setPen(QPen(border, 1.0))
@@ -418,7 +439,8 @@ class GlassButton(QPushButton):
 
         if self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", self._theme)
-            r = min(8.0, float(self._radius))
+            cust_r = get_active_customization().control_radius
+            r = float(cust_r) if cust_r >= 0 else min(8.0, float(self._radius))
             pressed = self._press > 0.35
             shadow_off = 0.0 if pressed else 2.5
             dx = 1.5 if pressed else 0.0
@@ -427,12 +449,12 @@ class GlassButton(QPushButton):
 
             if not pressed:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(pal.ink_shadow))
+                p.setBrush(parse_qcolor(pal.ink_shadow))
                 p.drawRoundedRect(face.translated(0.0, shadow_off), r, r)
 
             if self._accent is not None:
                 bg = self._accent.darker(110) if self._hover > 0.35 else QColor(self._accent)
-                border = QColor(pal.border)
+                border = parse_qcolor(pal.border)
                 lum = 0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()
                 text_col = QColor("#09090b") if lum > 165 else QColor("#ffffff")
             elif self._danger:
@@ -442,15 +464,15 @@ class GlassButton(QPushButton):
                 else:
                     bg = QColor("#fee2e2") if pal.is_light else QColor("#351b1e")
                     text_col = QColor("#991b1b") if pal.is_light else QColor("#fca5a5")
-                border = QColor(pal.border)
+                border = parse_qcolor(pal.border)
             elif self._active > 0.5:
-                bg = QColor(pal.btn_active)
-                border = QColor(pal.border)
+                bg = parse_qcolor(pal.btn_active)
+                border = parse_qcolor(pal.border)
                 text_col = QColor("#faf8f3") if pal.is_light else QColor("#18181b")
             else:
-                bg = QColor(pal.btn_hover) if self._hover > 0.25 else QColor(pal.btn_bg)
-                border = QColor(pal.border)
-                text_col = QColor(pal.text_primary)
+                bg = parse_qcolor(pal.btn_hover) if self._hover > 0.25 else parse_qcolor(pal.btn_bg)
+                border = parse_qcolor(pal.border)
+                text_col = parse_qcolor(pal.text_primary)
 
             p.setBrush(bg)
             p.setPen(QPen(border, 1.5))
@@ -519,9 +541,12 @@ class GlassButton(QPushButton):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(rect, self._radius, self._radius)
 
-        # Text
+        # Text (ensure dark text on bright accents in glass mode)
         text_alpha = int(225 + max(self._hover, self._active) * 30)
-        if self._light_mode and self._accent is None and not self._danger:
+        if self._accent is not None:
+            lum = 0.299 * self._accent.red() + 0.587 * self._accent.green() + 0.114 * self._accent.blue()
+            p.setPen(QColor(9, 9, 11, min(255, text_alpha)) if lum > 158 else QColor(255, 255, 255, min(255, text_alpha)))
+        elif self._light_mode and not self._danger:
             p.setPen(QColor(15, 23, 42, min(255, text_alpha)))
         else:
             p.setPen(QColor(255, 255, 255, min(255, text_alpha)))
@@ -590,17 +615,17 @@ class FilterTabBar(QWidget):
             self._pill_w = r.width()
             self._pill_initialized = True
 
-    def apply_theme(self, theme: ThemeSpec) -> None:
-        self._theme = theme
-        self.update()
-
     def set_ui_style(self, style_id: str) -> None:
-        if self._ui_style != style_id:
-            self._ui_style = style_id
+        base_sid = get_base_style_id(style_id)
+        if self._ui_style != base_sid:
+            self._ui_style = base_sid
             self.update()
 
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
+        self._font = make_ui_font(10)
+        self._active_font = make_ui_font(10, demibold=True)
+        self._recompute_layout()
         self.update()
 
     def set_tabs(self, tabs: List[Tuple[str, str]]) -> None:
@@ -738,7 +763,7 @@ class FilterTabBar(QWidget):
 
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", self._theme)
-            p.setPen(QPen(QColor(pal.divider), 1.0))
+            p.setPen(QPen(parse_qcolor(pal.divider), 1.0))
             p.drawLine(QPointF(2.0, self.height() - 1.5), QPointF(self.width() - 2.0, self.height() - 1.5))
 
             for key, rect in self._tab_rects.items():
@@ -751,7 +776,7 @@ class FilterTabBar(QWidget):
 
             if self._pill_w > 1.0:
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(pal.accent))
+                p.setBrush(parse_qcolor(pal.accent))
                 p.drawRect(QRectF(self._pill_x + 6.0, self.height() - 2.5, max(8.0, self._pill_w - 12.0), 2.0))
 
             for key, label in self._tabs:
@@ -760,9 +785,9 @@ class FilterTabBar(QWidget):
                 hv = self._hover_vals.get(key, 0.0)
                 p.setFont(self._active_font if is_act else self._font)
                 if is_act:
-                    col = QColor(pal.text_primary)
+                    col = parse_qcolor(pal.text_primary)
                 else:
-                    col = QColor(pal.text_muted)
+                    col = parse_qcolor(pal.text_muted)
                     col.setAlpha(int(175 + hv * 70))
                 p.setPen(col)
                 p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
@@ -771,8 +796,8 @@ class FilterTabBar(QWidget):
         if self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", self._theme)
             outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
-            p.setPen(QPen(QColor(pal.border), 1.5))
-            p.setBrush(QColor(pal.recessed_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.5))
+            p.setBrush(parse_qcolor(pal.recessed_bg))
             p.drawRoundedRect(outer, 8.0, 8.0)
 
             for key, rect in self._tab_rects.items():
@@ -783,22 +808,22 @@ class FilterTabBar(QWidget):
                     p.setBrush(wash)
                     p.drawRoundedRect(rect, 5.5, 5.5)
 
-            key_bg = QColor("#18181b") if pal.is_light else QColor(pal.surface_hover)
-            key_fg = QColor("#faf8f3") if pal.is_light else QColor(pal.text_primary)
+            key_bg = QColor("#18181b") if pal.is_light else parse_qcolor(pal.surface_hover)
+            key_fg = QColor("#faf8f3") if pal.is_light else parse_qcolor(pal.text_primary)
             if self._pill_w > 1.0:
                 pill_rect = QRectF(self._pill_x, 4.0, self._pill_w, self.height() - 8.0)
-                p.setPen(QPen(QColor(pal.border), 1.0))
+                p.setPen(QPen(parse_qcolor(pal.border), 1.0))
                 p.setBrush(key_bg)
                 p.drawRoundedRect(pill_rect, 5.5, 5.5)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(pal.accent))
+                p.setBrush(parse_qcolor(pal.accent))
                 p.drawEllipse(QPointF(pill_rect.left() + 8.0, pill_rect.center().y()), 2.4, 2.4)
 
             for key, label in self._tabs:
                 rect = self._tab_rects[key]
                 is_act = key == self._active_key
                 p.setFont(self._active_font if is_act else self._font)
-                p.setPen(key_fg if is_act else QColor(pal.text_muted))
+                p.setPen(key_fg if is_act else parse_qcolor(pal.text_muted))
                 tx = rect.adjusted(6.0, 0.0, 0.0, 0.0) if is_act else rect
                 p.drawText(tx, Qt.AlignmentFlag.AlignCenter, label)
             return
@@ -985,6 +1010,7 @@ class AppCard(QWidget):
         theme: Optional[ThemeSpec] = None,
         ui_style: str = "glass",
         card_index: int = 1,
+        custom_override: Optional[CustomizationConfig] = None,
     ):
         super().__init__(parent)
         self.item = item
@@ -992,7 +1018,9 @@ class AppCard(QWidget):
         self._selected = selected
         self._theme: ThemeSpec = theme or get_theme("white" if light_mode else "violet")
         self._light_mode = self._theme.is_light
-        self._ui_style: str = ui_style
+        self._raw_style_id: str = ui_style
+        self._ui_style: str = get_base_style_id(ui_style)
+        self._custom_override: Optional[CustomizationConfig] = custom_override
         self._card_index: int = card_index
         self._card_w = self.CARD_W
         self._card_h = self.CARD_H
@@ -1057,25 +1085,40 @@ class AppCard(QWidget):
         if self._is_running and self._ui_style == "glass":
             self._kick()
 
+    def _cfg(self) -> CustomizationConfig:
+        return self._custom_override if self._custom_override is not None else get_active_customization()
+
+    def set_custom_override(self, cfg: Optional[CustomizationConfig]) -> None:
+        self._custom_override = cfg
+        self._configure_style_geometry(self._raw_style_id)
+        self.update()
+
     def _configure_style_geometry(self, style_id: str) -> None:
-        spec = get_launcher_style(style_id)
+        cfg = self._cfg()
+        self._raw_style_id = style_id
+        spec = get_launcher_style(style_id, cfg)
         self._ui_style = spec.id
+        layout_mode = resolve_card_layout_mode(style_id, cfg)
         self._card_w = spec.card_w
         self._card_h = spec.card_h
         self.setFixedSize(self._card_w, self._card_h)
-        if spec.id == "obsidian":
+        if layout_mode == "compact":
             self._fav_rect = QRectF(self._card_w - 32.0, 8.0, 24.0, 24.0)
-            self._close_rect = QRectF(self._card_w - 31.0, 38.0, 22.0, 22.0)
-        elif spec.id == "tactile":
+            self._close_rect = QRectF(self._card_w - 31.0, self._card_h - 30.0, 22.0, 22.0)
+        elif layout_mode == "tactile":
             self._fav_rect = QRectF(self._card_w - 32.0, 5.0, 24.0, 22.0)
             self._close_rect = QRectF(self._card_w - 34.0, self._card_h - 36.0, 24.0, 24.0)
+        elif layout_mode == "minimal_icon":
+            self._fav_rect = QRectF(self._card_w - 30.0, 6.0, 24.0, 24.0)
+            self._close_rect = QRectF(6.0, 6.0, 22.0, 22.0)
+        elif layout_mode == "banner":
+            self._fav_rect = QRectF(self._card_w - 34.0, 8.0, 24.0, 24.0)
+            self._close_rect = QRectF(self._card_w - 34.0, self._card_h - 32.0, 24.0, 24.0)
         else:
             self._fav_rect = QRectF(self._card_w - 40.0, 12.0, 28.0, 28.0)
-            self._close_rect = QRectF(151.5, 187.0, 26.0, 26.0)
+            self._close_rect = QRectF(self._card_w - 40.5, self._card_h - 45.0, 26.0, 26.0)
 
     def apply_ui_style(self, style_id: str) -> None:
-        if self._ui_style == style_id:
-            return
         self._configure_style_geometry(style_id)
         self._tilt_x = self._tilt_y = self._tilt_tx = self._tilt_ty = 0.0
         self._spot_pos = None
@@ -1426,123 +1469,328 @@ class AppCard(QWidget):
             return tr("card.cat_file")
         return tr("card.cat_app")
 
+    def _draw_shaped_icon(
+        self,
+        p: QPainter,
+        icon_rect: QRectF,
+        cfg: CustomizationConfig,
+        pal,
+        accent_hex: str,
+        hover: float = 0.0,
+    ) -> None:
+        """Render the app icon with the user's chosen shape, frame style, and visual effect."""
+        shape_path = build_icon_clip_path(icon_rect, cfg.icon_shape, cfg.icon_corner_radius)
+        frame = cfg.icon_frame
+
+        # Soft shadow (glass / shadow_only / solid)
+        if frame in ("glass", "shadow_only", "solid"):
+            shadow_col = QColor(6, 10, 20, 92 if pal.is_light else 148)
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(shadow_col)
+            sh_path = build_icon_clip_path(
+                icon_rect.translated(0.0, 4.0 + hover * 2.0), cfg.icon_shape, cfg.icon_corner_radius
+            )
+            p.drawPath(sh_path)
+            p.restore()
+
+        # Frame background fill for solid / glass
+        if frame == "solid":
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(parse_qcolor(pal.recessed_bg))
+            p.drawPath(shape_path)
+            p.restore()
+        elif frame == "glass":
+            p.save()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 44 if pal.is_light else 24))
+            p.drawPath(shape_path)
+            p.restore()
+
+        # Clipped icon / cover / letter
+        p.save()
+        p.setClipPath(shape_path, Qt.ClipOperation.IntersectClip)
+        if self._icon_pixmap is not None:
+            proc = process_icon_pixmap(self._icon_pixmap, self.item.icon_path or self.item.id, cfg, accent_hex)
+            p.drawPixmap(icon_rect.toRect(), proc)
+        elif self._cover_pixmap is not None and cfg.show_cover_art:
+            proc_c = process_cover_pixmap(self._cover_pixmap, self.item.cover_path or self.item.id, cfg, accent_hex)
+            sz_w, sz_h = max(1, int(icon_rect.width())), max(1, int(icon_rect.height()))
+            scaled = proc_c.scaled(
+                sz_w, sz_h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+            )
+            sx = (scaled.width() - sz_w) // 2
+            sy = (scaled.height() - sz_h) // 2
+            p.drawPixmap(icon_rect.toRect(), scaled, QRect(sx, sy, sz_w, sz_h))
+        else:
+            p.fillRect(icon_rect, QColor(accent_hex))
+            p.setPen(parse_qcolor(pal.text_on_accent))
+            p.setFont(make_ui_font(max(12.0, icon_rect.height() * 0.34), bold=True, custom=cfg))
+            p.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, (self.item.name[:1] or "?").upper())
+        p.restore()
+
+        # Frame outline
+        if frame == "accent_ring":
+            ring_col = QColor(accent_hex)
+            p.setPen(QPen(ring_col, 2.0 + hover * 0.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(shape_path)
+        elif frame == "glass":
+            rim_col = (
+                QColor(255, 255, 255, int(145 + hover * 55))
+                if pal.is_light
+                else QColor(255, 255, 255, int(72 + hover * 55))
+            )
+            p.setPen(QPen(rim_col, 1.15))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(shape_path)
+        elif frame == "solid":
+            bd = parse_qcolor(pal.border)
+            bd.setAlpha(int(round(bd.alpha() * pal.border_opacity)))
+            p.setPen(QPen(bd, max(0.5, pal.border_width)))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(shape_path)
+
+    def _display_title(self, cfg: CustomizationConfig) -> str:
+        return self.item.name.upper() if cfg.uppercase_titles else self.item.name
+
+    def _paint_minimal_icon(self, p: QPainter, cfg: CustomizationConfig, pal) -> None:
+        p.setOpacity(max(0.0, min(1.0, self._appear)))
+        lift = self._hover * 3.5 * (cfg.hover_lift / 100.0)
+        p.translate(0.0, -lift)
+
+        icon_base = min(self.width() * 0.56, self.height() * 0.54)
+        icon_sz = icon_base * (cfg.icon_scale / 100.0) * (1.0 + self._hover * 0.06)
+        icon_sz = max(36.0, min(min(self.width() - 18.0, self.height() - 34.0), icon_sz))
+        ix = (self.width() - icon_sz) * 0.5
+        iy = max(10.0, (self.height() - 34.0 - icon_sz) * 0.5 + 4.0)
+        icon_rect = QRectF(ix, iy, icon_sz, icon_sz)
+
+        # Subtle hover halo behind floating icon
+        if self._hover > 0.02 or self._selected:
+            bg = parse_qcolor(pal.surface_hover if self._hover > 0.1 else pal.surface_selected)
+            bg.setAlpha(int(round((140 if pal.is_light else 70) * max(self._hover, 0.85 if self._selected else 0.0))))
+            p.setPen(QPen(parse_qcolor(pal.accent), 1.6) if self._selected else Qt.PenStyle.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(QRectF(3.0, 3.0, self.width() - 6.0, self.height() - 6.0), float(pal.card_radius), float(pal.card_radius))
+
+        accent_hex = self.item.accent_color or pal.accent
+        self._draw_shaped_icon(p, icon_rect, cfg, pal, accent_hex, self._hover)
+
+        if self._is_running and cfg.card_show_running_badge:
+            p.setPen(QPen(parse_qcolor(pal.window_bg), 1.5))
+            p.setBrush(QColor("#22c55e"))
+            p.drawEllipse(QPointF(icon_rect.right() - 4.0, icon_rect.bottom() - 4.0), 5.0, 5.0)
+
+        if cfg.card_show_favorite_star and (self.item.favorite or self._hover > 0.15):
+            p.setFont(make_ui_font(10, custom=cfg))
+            p.setPen(parse_qcolor("#eab308" if self.item.favorite else pal.text_muted))
+            p.drawText(self._fav_rect, Qt.AlignmentFlag.AlignCenter, "★" if self.item.favorite else "☆")
+
+        if cfg.card_show_title:
+            title_font = make_ui_font(9.2, demibold=True, custom=cfg)
+            p.setFont(title_font)
+            p.setPen(parse_qcolor(pal.text_primary))
+            title = QFontMetrics(title_font).elidedText(self._display_title(cfg), Qt.TextElideMode.ElideRight, int(self.width() - 14))
+            p.drawText(QRectF(7.0, icon_rect.bottom() + 8.0, self.width() - 14.0, 22.0), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, title)
+
+        if self._is_running and self._hover > 0.15:
+            p.setBrush(QColor("#dc2626") if self._close_hovered else parse_qcolor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.drawEllipse(self._close_rect)
+            p.setPen(QColor("#ffffff") if self._close_hovered else parse_qcolor(pal.text_muted))
+            p.setFont(make_ui_font(7.5, bold=True, custom=cfg))
+            p.drawText(self._close_rect, Qt.AlignmentFlag.AlignCenter, "✕")
+
+    def _paint_banner(self, p: QPainter, cfg: CustomizationConfig, pal) -> None:
+        p.setOpacity(max(0.0, min(1.0, self._appear)))
+        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        r = float(pal.card_radius)
+        clip = QPainterPath()
+        clip.addRoundedRect(rect, r, r)
+        p.save()
+        p.setClipPath(clip)
+
+        p.fillRect(rect, parse_qcolor(pal.surface_hover if self._hover > 0.2 else pal.surface_bg))
+        accent_hex = self.item.accent_color or pal.accent
+
+        if self._cover_pixmap is not None and cfg.show_cover_art:
+            proc_c = process_cover_pixmap(self._cover_pixmap, self.item.cover_path or self.item.id, cfg, accent_hex)
+            sw, sh = max(1, int(rect.width())), max(1, int(rect.height()))
+            scaled = proc_c.scaled(sw, sh, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+            sx = (scaled.width() - sw) // 2
+            sy = (scaled.height() - sh) // 2
+            p.setOpacity(p.opacity() * 0.85)
+            p.drawPixmap(rect.toRect(), scaled, QRect(sx, sy, sw, sh))
+            p.setOpacity(max(0.0, min(1.0, self._appear)))
+            grad = QLinearGradient(rect.left(), 0, rect.right(), 0)
+            base_c = parse_qcolor(pal.window_bg)
+            c0 = QColor(base_c.red(), base_c.green(), base_c.blue(), 225)
+            c1 = QColor(base_c.red(), base_c.green(), base_c.blue(), 125)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(0.55, c1)
+            grad.setColorAt(1.0, c0)
+            p.fillRect(rect, grad)
+        else:
+            acc = QColor(accent_hex)
+            glow = QRadialGradient(QPointF(rect.left() + 58.0, rect.center().y()), rect.width() * 0.72)
+            glow.setColorAt(0.0, QColor(acc.red(), acc.green(), acc.blue(), 58 if not pal.is_light else 38))
+            glow.setColorAt(1.0, QColor(acc.red(), acc.green(), acc.blue(), 0))
+            p.fillRect(rect, glow)
+
+        icon_sz = min(68.0, self.height() - 32.0) * (cfg.icon_scale / 100.0)
+        icon_sz = max(36.0, min(self.height() - 20.0, icon_sz))
+        icon_rect = QRectF(rect.left() + 14.0, (self.height() - icon_sz) * 0.5, icon_sz, icon_sz)
+        self._draw_shaped_icon(p, icon_rect, cfg, pal, accent_hex, self._hover)
+
+        tx = icon_rect.right() + 14.0
+        tw = max(48.0, rect.right() - tx - 38.0)
+        if cfg.card_show_title:
+            tf = make_ui_font(11.0, bold=True, custom=cfg)
+            p.setFont(tf)
+            p.setPen(QColor("#ffffff") if (self._cover_pixmap is not None and cfg.show_cover_art) else parse_qcolor(pal.text_primary))
+            title = QFontMetrics(tf).elidedText(self._display_title(cfg), Qt.TextElideMode.ElideRight, int(tw))
+            p.drawText(QRectF(tx, rect.center().y() - 22.0, tw, 24.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+
+        if cfg.card_show_subtitle:
+            sf = make_ui_font(8.5, mono=cfg.mono_meta, custom=cfg)
+            p.setFont(sf)
+            cat_label = self._category_short_label()
+            meta = f"{cat_label}  •  {self._display_count}×" if (cfg.card_show_launch_count and self._display_count > 0) else cat_label
+            p.setPen(QColor(226, 232, 240, 220) if (self._cover_pixmap is not None and cfg.show_cover_art) else parse_qcolor(pal.text_muted))
+            p.drawText(QRectF(tx, rect.center().y() + 3.0, tw, 18.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, meta)
+
+        if self._is_running and cfg.card_show_running_badge:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#22c55e"))
+            p.drawEllipse(QPointF(tx + 4.0, rect.bottom() - 16.0), 3.2, 3.2)
+            p.setFont(make_ui_font(7.5, demibold=True, mono=cfg.mono_meta, custom=cfg))
+            p.setPen(QColor("#4ade80"))
+            p.drawText(QRectF(tx + 12.0, rect.bottom() - 23.0, tw, 14.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tr("card.running"))
+
+        if cfg.card_show_favorite_star and (self.item.favorite or self._hover > 0.1):
+            p.setFont(make_ui_font(10.5, custom=cfg))
+            p.setPen(parse_qcolor("#facc15" if self.item.favorite else pal.text_muted))
+            p.drawText(self._fav_rect, Qt.AlignmentFlag.AlignCenter, "★" if self.item.favorite else "☆")
+
+        if self._is_running:
+            p.setBrush(QColor("#dc2626") if self._close_hovered else parse_qcolor(pal.btn_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.drawRoundedRect(self._close_rect, 5.0, 5.0)
+            p.setPen(QColor("#ffffff") if self._close_hovered else parse_qcolor(pal.text_muted))
+            p.setFont(make_ui_font(8.0, bold=True, custom=cfg))
+            p.drawText(self._close_rect, Qt.AlignmentFlag.AlignCenter, "✕")
+
+        p.restore()
+        bd = parse_qcolor(pal.accent if self._selected else (pal.border_hover if self._hover > 0.15 else pal.border))
+        if not self._selected:
+            bd.setAlpha(int(round(bd.alpha() * pal.border_opacity)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(bd, max(0.0, 2.0 if self._selected else pal.border_width)))
+        if self._selected or pal.border_width > 0.05:
+            p.drawRoundedRect(rect, r, r)
+
     def _paint_obsidian(self, p: QPainter) -> None:
-        pal = resolve_style_palette("obsidian", self._theme)
+        cfg = self._cfg()
+        pal = resolve_style_palette("obsidian", self._theme, cfg)
         rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
-        r = 6.0
+        r = float(pal.card_radius)
 
         if self._is_pressed:
-            bg = QColor(pal.surface_selected)
+            bg = parse_qcolor(pal.surface_selected)
         elif self._selected:
-            bg = QColor(pal.surface_selected)
+            bg = parse_qcolor(pal.surface_selected)
         elif self._hover > 0.15:
-            bg = QColor(pal.surface_hover)
+            bg = parse_qcolor(pal.surface_hover)
         else:
-            bg = QColor(pal.surface_bg)
+            bg = parse_qcolor(pal.surface_bg)
 
         if self._selected:
-            border = QColor(pal.accent)
-            bw = 1.25
+            border = parse_qcolor(pal.accent)
+            bw = max(1.25, pal.border_width)
         elif self._hover > 0.15:
-            border = QColor(pal.border_hover)
-            bw = 1.0
+            border = parse_qcolor(pal.border_hover)
+            border.setAlpha(int(round(border.alpha() * pal.border_opacity)))
+            bw = pal.border_width
         else:
-            border = QColor(pal.border)
-            bw = 1.0
+            border = parse_qcolor(pal.border)
+            border.setAlpha(int(round(border.alpha() * pal.border_opacity)))
+            bw = pal.border_width
 
         p.setBrush(bg)
-        p.setPen(QPen(border, bw))
+        p.setPen(QPen(border, bw) if bw > 0.05 else Qt.PenStyle.NoPen)
         p.drawRoundedRect(rect, r, r)
 
         if self._selected:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(pal.accent))
+            p.setBrush(parse_qcolor(pal.accent))
             p.drawRoundedRect(QRectF(rect.left() + 1.0, rect.top() + 10.0, 2.5, rect.height() - 20.0), 1.2, 1.2)
 
-        icon_sz = 46.0
+        icon_sz = max(28.0, min(self.height() - 16.0, 46.0 * (cfg.icon_scale / 100.0)))
         icon_rect = QRectF(12.0, (self.height() - icon_sz) * 0.5, icon_sz, icon_sz)
-        p.save()
-        icon_clip = QPainterPath()
-        icon_clip.addRoundedRect(icon_rect, 8.0, 8.0)
-        p.setClipPath(icon_clip)
-        p.fillRect(icon_rect, QColor(pal.recessed_bg))
-        if self._icon_pixmap is not None:
-            p.drawPixmap(icon_rect.toRect(), self._icon_pixmap)
-        elif self._cover_pixmap is not None:
-            scaled = self._cover_pixmap.scaled(
-                int(icon_sz),
-                int(icon_sz),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            sx = (scaled.width() - int(icon_sz)) // 2
-            sy = (scaled.height() - int(icon_sz)) // 2
-            p.drawPixmap(icon_rect.toRect(), scaled, QRect(sx, sy, int(icon_sz), int(icon_sz)))
-        else:
-            p.setPen(QColor(pal.text_primary))
-            p.setFont(QFont("Segoe UI Variable", 16, QFont.Weight.DemiBold))
-            p.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, (self.item.name[:1] or "?").upper())
-        p.restore()
-
-        p.setPen(QPen(QColor(pal.border), 1.0))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(icon_rect, 8.0, 8.0)
+        accent_hex = self.item.accent_color or pal.accent
+        self._draw_shaped_icon(p, icon_rect, cfg, pal, accent_hex, self._hover)
 
         tx = icon_rect.right() + 12.0
         tw = max(40.0, self._fav_rect.left() - tx - 6.0)
-        name_font = QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold)
-        p.setFont(name_font)
-        p.setPen(QColor(pal.text_primary))
-        elided_name = QFontMetrics(name_font).elidedText(self.item.name, Qt.TextElideMode.ElideRight, int(tw))
-        p.drawText(QRectF(tx, 14.0, tw, 20.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided_name)
+        if cfg.card_show_title:
+            name_font = make_ui_font(10.0, demibold=True, custom=cfg)
+            p.setFont(name_font)
+            p.setPen(parse_qcolor(pal.text_primary))
+            elided_name = QFontMetrics(name_font).elidedText(self._display_title(cfg), Qt.TextElideMode.ElideRight, int(tw))
+            p.drawText(QRectF(tx, 14.0, tw, 20.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided_name)
 
-        sub_font = QFont("Segoe UI Variable", 8)
-        p.setFont(sub_font)
-        cat_label = self._category_short_label()
-        sub_text = f"{cat_label}  •  {self._display_count}×" if self._display_count > 0 else cat_label
-        p.setPen(QColor(pal.text_muted))
-        p.drawText(QRectF(tx, 34.0, tw, 18.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub_text)
+        if cfg.card_show_subtitle:
+            sub_font = make_ui_font(8.0, mono=cfg.mono_meta, custom=cfg)
+            p.setFont(sub_font)
+            cat_label = self._category_short_label()
+            sub_text = f"{cat_label}  •  {self._display_count}×" if (cfg.card_show_launch_count and self._display_count > 0) else cat_label
+            p.setPen(parse_qcolor(pal.text_muted))
+            p.drawText(QRectF(tx, 34.0, tw, 18.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub_text)
 
-        if self._is_running:
+        if self._is_running and cfg.card_show_running_badge:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#16a34a" if pal.is_light else "#22c55e"))
-            p.drawEllipse(QPointF(tx + 4.0, 56.0), 3.0, 3.0)
-            p.setFont(QFont("Segoe UI Variable", 7, QFont.Weight.DemiBold))
-            p.setPen(QColor("#15803d" if pal.is_light else "#4ade80"))
-            p.drawText(QRectF(tx + 11.0, 49.0, tw - 11.0, 14.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tr("card.running"))
+            p.setBrush(parse_qcolor("#16a34a" if pal.is_light else "#22c55e"))
+            p.drawEllipse(QPointF(tx + 4.0, self.height() - 14.0), 3.0, 3.0)
+            p.setFont(make_ui_font(7.0, demibold=True, mono=cfg.mono_meta, custom=cfg))
+            p.setPen(parse_qcolor("#15803d" if pal.is_light else "#4ade80"))
+            p.drawText(QRectF(tx + 11.0, self.height() - 21.0, tw - 11.0, 14.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tr("card.running"))
 
-        if self.item.favorite or self._hover > 0.1 or self._fav_hovered:
+        if cfg.card_show_favorite_star and (self.item.favorite or self._hover > 0.1 or self._fav_hovered):
             p.setFont(QFont("Segoe UI Symbol", 10))
             if self.item.favorite:
-                p.setPen(QColor("#d97706" if pal.is_light else "#facc15"))
+                p.setPen(parse_qcolor("#d97706" if pal.is_light else "#facc15"))
             else:
-                p.setPen(QColor(pal.text_primary) if self._fav_hovered else QColor(pal.text_muted))
+                p.setPen(parse_qcolor(pal.text_primary) if self._fav_hovered else parse_qcolor(pal.text_muted))
             p.drawText(self._fav_rect, Qt.AlignmentFlag.AlignCenter, "★" if self.item.favorite else "☆")
 
         if self._is_running:
-            p.setBrush(QColor("#dc2626") if self._close_hovered else QColor(pal.btn_bg))
-            p.setPen(QPen(QColor("#ef4444") if self._close_hovered else QColor(pal.btn_border), 1.0))
+            p.setBrush(QColor("#dc2626") if self._close_hovered else parse_qcolor(pal.btn_bg))
+            p.setPen(QPen(QColor("#ef4444") if self._close_hovered else parse_qcolor(pal.btn_border), 1.0))
             p.drawRoundedRect(self._close_rect, 4.0, 4.0)
-            p.setPen(QColor("#ffffff") if self._close_hovered else QColor(pal.text_muted))
-            p.setFont(QFont("Segoe UI Variable", 8, QFont.Weight.Bold))
+            p.setPen(QColor("#ffffff") if self._close_hovered else parse_qcolor(pal.text_muted))
+            p.setFont(make_ui_font(8.0, bold=True, custom=cfg))
             p.drawText(self._close_rect, Qt.AlignmentFlag.AlignCenter, "✕")
 
     def _paint_tactile(self, p: QPainter) -> None:
-        pal = resolve_style_palette("tactile", self._theme)
+        cfg = self._cfg()
+        pal = resolve_style_palette("tactile", self._theme, cfg)
         p.setOpacity(max(0.0, min(1.0, self._appear)))
-        r = 10.0
+        r = float(pal.card_radius)
 
         hover = self._hover
-        shadow_x = 0.0 if self._is_pressed else (3.5 + hover * 1.5)
-        shadow_y = 0.0 if self._is_pressed else (4.0 + hover * 1.5)
-        shift_x = 3.0 if self._is_pressed else (-hover * 1.0)
-        shift_y = 3.5 if self._is_pressed else (-hover * 1.5)
+        lift_s = cfg.hover_lift / 100.0
+        shadow_x = 0.0 if self._is_pressed else (3.5 + hover * 1.5 * lift_s)
+        shadow_y = 0.0 if self._is_pressed else (4.0 + hover * 1.5 * lift_s)
+        shift_x = 3.0 if self._is_pressed else (-hover * 1.0 * lift_s)
+        shift_y = 3.5 if self._is_pressed else (-hover * 1.5 * lift_s)
 
         face = QRectF(2.5 + shift_x, 2.5 + shift_y, self.width() - 8.5, self.height() - 9.0)
 
         if shadow_x > 0.1 or shadow_y > 0.1:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(pal.ink_shadow))
+            p.setBrush(parse_qcolor(pal.ink_shadow))
             p.drawRoundedRect(face.translated(shadow_x, shadow_y), r, r)
 
         clip = QPainterPath()
@@ -1550,28 +1798,25 @@ class AppCard(QWidget):
         p.save()
         p.setClipPath(clip)
 
-        face_bg = QColor(pal.surface_hover if (hover > 0.35 or self._selected) else pal.surface_bg)
+        face_bg = parse_qcolor(pal.surface_hover if (hover > 0.35 or self._selected) else pal.surface_bg)
         p.fillRect(face, face_bg)
 
         header_h = 28.0
         header_rect = QRectF(face.left(), face.top(), face.width(), header_h)
-        p.fillRect(header_rect, QColor(pal.header_bg))
-        div_c = QColor(pal.border)
+        p.fillRect(header_rect, parse_qcolor(pal.header_bg))
+        div_c = parse_qcolor(pal.border)
         div_c.setAlpha(90 if not pal.is_light else 55)
         p.setPen(QPen(div_c, 1.0))
         p.drawLine(QPointF(face.left(), header_rect.bottom()), QPointF(face.right(), header_rect.bottom()))
 
-        led_col = QColor("#16a34a") if self._is_running else (QColor(pal.accent) if self._selected else QColor(pal.dot_color))
-        p.setPen(QPen(QColor(pal.border), 0.8))
+        led_col = QColor("#16a34a") if (self._is_running and cfg.card_show_running_badge) else (parse_qcolor(pal.accent) if self._selected else parse_qcolor(pal.dot_color))
+        p.setPen(QPen(parse_qcolor(pal.border), 0.8))
         p.setBrush(led_col)
         p.drawEllipse(QPointF(face.left() + 12.0, header_rect.center().y()), 3.6, 3.6)
 
-        mono_font = QFont("Cascadia Mono", 8)
-        if not QFontMetrics(mono_font).inFont("0"):
-            mono_font = QFont("Consolas", 8)
-        mono_font.setWeight(QFont.Weight.DemiBold)
+        mono_font = make_ui_font(8.0, demibold=True, mono=True, custom=cfg)
         p.setFont(mono_font)
-        p.setPen(QColor(pal.text_muted))
+        p.setPen(parse_qcolor(pal.text_muted))
         p.drawText(
             QRectF(face.left() + 21.0, header_rect.top(), 40.0, header_h),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -1579,20 +1824,22 @@ class AppCard(QWidget):
         )
 
         fav_draw = self._fav_rect.translated(shift_x, shift_y)
-        if self.item.favorite or hover > 0.1 or self._fav_hovered:
+        if cfg.card_show_favorite_star and (self.item.favorite or hover > 0.1 or self._fav_hovered):
             p.setFont(QFont("Segoe UI Symbol", 11))
-            p.setPen(QColor(pal.accent) if self.item.favorite else QColor(pal.text_muted))
+            p.setPen(parse_qcolor(pal.accent) if self.item.favorite else parse_qcolor(pal.text_muted))
             p.drawText(fav_draw, Qt.AlignmentFlag.AlignCenter, "★" if self.item.favorite else "☆")
 
-        bay = QRectF(face.left() + 10.0, header_rect.bottom() + 9.0, face.width() - 20.0, 98.0)
+        bay = QRectF(face.left() + 10.0, header_rect.bottom() + 9.0, face.width() - 20.0, max(44.0, face.height() - header_h - 62.0))
         bay_clip = QPainterPath()
         bay_clip.addRoundedRect(bay, 6.0, 6.0)
         p.save()
         p.setClipPath(bay_clip, Qt.ClipOperation.IntersectClip)
-        p.fillRect(bay, QColor(pal.recessed_bg))
+        p.fillRect(bay, parse_qcolor(pal.recessed_bg))
 
-        if self._cover_pixmap is not None:
-            scaled = self._cover_pixmap.scaled(
+        accent_hex = self.item.accent_color or pal.accent
+        if self._cover_pixmap is not None and cfg.show_cover_art:
+            proc_c = process_cover_pixmap(self._cover_pixmap, self.item.cover_path or self.item.id, cfg, accent_hex)
+            scaled = proc_c.scaled(
                 int(bay.width()),
                 int(bay.height()),
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -1601,128 +1848,135 @@ class AppCard(QWidget):
             sx = (scaled.width() - int(bay.width())) // 2
             sy = (scaled.height() - int(bay.height())) // 2
             p.drawPixmap(bay.toRect(), scaled, QRect(sx, sy, int(bay.width()), int(bay.height())))
-        elif self._icon_pixmap is not None:
-            isz = 62.0 + hover * 3.0
-            ir = QRectF(bay.center().x() - isz * 0.5, bay.center().y() - isz * 0.5, isz, isz)
-            sh = QColor(pal.ink_shadow)
-            sh.setAlpha(42 if pal.is_light else 120)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(sh)
-            p.drawRoundedRect(ir.translated(2.0, 2.5), 11.0, 11.0)
-            p.save()
-            ic = QPainterPath()
-            ic.addRoundedRect(ir, 11.0, 11.0)
-            p.setClipPath(ic, Qt.ClipOperation.IntersectClip)
-            p.drawPixmap(ir.toRect(), self._icon_pixmap)
-            p.restore()
         else:
-            p.setPen(QColor(pal.text_primary))
-            p.setFont(QFont("Segoe UI Variable", 28, QFont.Weight.Bold))
-            p.drawText(bay, Qt.AlignmentFlag.AlignCenter, (self.item.name[:1] or "?").upper())
+            isz = max(36.0, min(bay.height() - 10.0, (62.0 + hover * 3.0) * (cfg.icon_scale / 100.0)))
+            ir = QRectF(bay.center().x() - isz * 0.5, bay.center().y() - isz * 0.5, isz, isz)
+            self._draw_shaped_icon(p, ir, cfg, pal, accent_hex, hover)
 
-        if hover > 0.15:
+        if hover > 0.15 and cfg.card_show_play_button:
             tag = QRectF(bay.right() - 52.0, bay.bottom() - 22.0, 48.0, 18.0)
-            p.setPen(QPen(QColor(pal.border), 1.0))
-            p.setBrush(QColor(pal.accent))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.setBrush(parse_qcolor(pal.accent))
             p.drawRoundedRect(tag, 3.0, 3.0)
             p.setFont(mono_font)
-            p.setPen(QColor(pal.text_on_accent))
+            p.setPen(parse_qcolor(pal.text_on_accent))
             p.drawText(tag, Qt.AlignmentFlag.AlignCenter, "▶ RUN")
 
-        if self._is_running:
+        if self._is_running and cfg.card_show_running_badge:
             rtag = QRectF(bay.left() + 5.0, bay.top() + 5.0, 56.0, 17.0)
-            p.setPen(QPen(QColor(pal.border), 1.0))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
             p.setBrush(QColor("#16a34a"))
             p.drawRoundedRect(rtag, 3.0, 3.0)
-            p.setFont(QFont("Cascadia Mono", 7, QFont.Weight.Bold) if QFontMetrics(mono_font).inFont("A") else QFont("Consolas", 7, QFont.Weight.Bold))
+            p.setFont(make_ui_font(7.0, bold=True, mono=True, custom=cfg))
             p.setPen(QColor("#ffffff"))
             p.drawText(rtag, Qt.AlignmentFlag.AlignCenter, "LIVE")
 
         p.restore()
-        p.setPen(QPen(QColor(pal.border), 1.2))
+        p.setPen(QPen(parse_qcolor(pal.border), 1.2))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(bay, 6.0, 6.0)
 
         ty = bay.bottom() + 9.0
         text_right = 34.0 if self._is_running else 12.0
         tw = max(40.0, face.width() - 12.0 - text_right)
-        title_font = QFont("Segoe UI Variable", 10, QFont.Weight.Bold)
-        p.setFont(title_font)
-        p.setPen(QColor(pal.text_primary))
-        elided_name = QFontMetrics(title_font).elidedText(self.item.name, Qt.TextElideMode.ElideRight, int(tw))
-        p.drawText(
-            QRectF(face.left() + 11.0, ty, tw, 20.0),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            elided_name,
-        )
+        if cfg.card_show_title:
+            title_font = make_ui_font(10.0, bold=True, custom=cfg)
+            p.setFont(title_font)
+            p.setPen(parse_qcolor(pal.text_primary))
+            elided_name = QFontMetrics(title_font).elidedText(self._display_title(cfg), Qt.TextElideMode.ElideRight, int(tw))
+            p.drawText(
+                QRectF(face.left() + 11.0, ty, tw, 20.0),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                elided_name,
+            )
 
-        cat_label = self._category_short_label().upper()
-        meta = f"{cat_label} • {self._display_count}×" if self._display_count > 0 else cat_label
-        p.setFont(mono_font)
-        p.setPen(QColor(pal.text_muted))
-        p.drawText(
-            QRectF(face.left() + 11.0, ty + 20.0, tw, 16.0),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            meta,
-        )
+        if cfg.card_show_subtitle:
+            cat_label = self._category_short_label().upper()
+            meta = f"{cat_label} • {self._display_count}×" if (cfg.card_show_launch_count and self._display_count > 0) else cat_label
+            p.setFont(mono_font)
+            p.setPen(parse_qcolor(pal.text_muted))
+            p.drawText(
+                QRectF(face.left() + 11.0, ty + 20.0, tw, 16.0),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                meta,
+            )
 
         if self._is_running:
             cr = QRectF(face.right() - 32.0, face.bottom() - 32.0, 22.0, 22.0)
             p.setBrush(QColor("#dc2626") if self._close_hovered else (QColor("#fee2e2") if pal.is_light else QColor("#351b1e")))
-            p.setPen(QPen(QColor(pal.border), 1.2))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.2))
             p.drawRoundedRect(cr, 4.0, 4.0)
             p.setPen(QColor("#ffffff") if self._close_hovered else (QColor("#991b1b") if pal.is_light else QColor("#fca5a5")))
-            p.setFont(QFont("Segoe UI Variable", 8, QFont.Weight.Bold))
+            p.setFont(make_ui_font(8.0, bold=True, custom=cfg))
             p.drawText(cr, Qt.AlignmentFlag.AlignCenter, "✕")
 
         p.restore()
 
         p.setBrush(Qt.BrushStyle.NoBrush)
-        outline_col = QColor(pal.accent) if self._selected else QColor(pal.border)
-        p.setPen(QPen(outline_col, 2.2 if self._selected else 1.5))
-        p.drawRoundedRect(face, r, r)
+        outline_col = parse_qcolor(pal.accent) if self._selected else parse_qcolor(pal.border)
+        if not self._selected:
+            outline_col.setAlpha(int(round(outline_col.alpha() * pal.border_opacity)))
+        bw = max(2.2, pal.border_width + 0.7) if self._selected else pal.border_width
+        if bw > 0.05 or self._selected:
+            p.setPen(QPen(outline_col, bw))
+            p.drawRoundedRect(face, r, r)
 
     def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-        if self._ui_style == "obsidian":
+        cfg = self._cfg()
+        layout_mode = resolve_card_layout_mode(self._raw_style_id, cfg)
+        pal = resolve_style_palette(self._raw_style_id, self._theme, cfg)
+
+        if layout_mode == "compact":
             self._paint_obsidian(p)
             return
-        if self._ui_style == "tactile":
+        if layout_mode == "tactile":
             self._paint_tactile(p)
             return
+        if layout_mode == "minimal_icon":
+            self._paint_minimal_icon(p, cfg, pal)
+            return
+        if layout_mode == "banner":
+            self._paint_banner(p, cfg, pal)
+            return
 
-        # Entrance opacity + smooth upward slide + hover lift + elastic click spring + 3D perspective tilt
+        # Poster (upgraded AURA Glass showcase card)
+        card_r = float(pal.card_radius)
+        lift_s = cfg.hover_lift / 100.0
+        tilt_s = (cfg.tilt_intensity / 100.0) if cfg.enable_3d_tilt else 0.0
+
         p.setOpacity(max(0.0, min(1.0, self._appear)))
-        slide_y = (1.0 - self._appear) * 16.0 - self._hover * 3.5
-        scale = (0.92 + self._appear * 0.08) * (1.0 + self._hover * 0.018) * self._click_scale
+        slide_y = (1.0 - self._appear) * 16.0 - self._hover * 3.5 * lift_s
+        scale = (0.92 + self._appear * 0.08) * (1.0 + self._hover * 0.018 * lift_s) * self._click_scale
 
         cx = self.width() * 0.5
         cy = self.height() * 0.5
         xf = QTransform()
         xf.translate(cx, cy + slide_y)
         xf.scale(scale, scale)
-        if abs(self._tilt_x) > 0.01:
-            xf.rotate(self._tilt_x, Qt.Axis.XAxis)
-        if abs(self._tilt_y) > 0.01:
-            xf.rotate(self._tilt_y, Qt.Axis.YAxis)
+        if tilt_s > 0.01:
+            if abs(self._tilt_x) > 0.01:
+                xf.rotate(self._tilt_x * tilt_s, Qt.Axis.XAxis)
+            if abs(self._tilt_y) > 0.01:
+                xf.rotate(self._tilt_y * tilt_s, Qt.Axis.YAxis)
         xf.translate(-cx, -cy)
         p.setTransform(xf, True)
 
         rect = QRectF(3.5, 4.5, self.width() - 7.0, self.height() - 9.0)
         clip = QPainterPath()
-        clip.addRoundedRect(rect, self.RADIUS, self.RADIUS)
+        clip.addRoundedRect(rect, card_r, card_r)
         p.setClipPath(clip)
 
-        theme_accent = QColor(self._theme.accent)
-        theme_swatch2 = QColor(self._theme.swatch2)
-        accent = QColor(self.item.accent_color or self._theme.accent or "#6366f1")
+        theme_accent = parse_qcolor(pal.accent)
+        theme_swatch2 = parse_qcolor(pal.accent2)
+        accent = parse_qcolor(self.item.accent_color or pal.accent or "#6366f1")
 
         # 1. Clean frosted glass card body
         bg_grad = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        if self._light_mode:
+        if pal.is_light:
             bg_grad.setColorAt(0.0, QColor(255, 255, 255, int(198 + self._hover * 36)))
             bg_grad.setColorAt(1.0, QColor(232, 238, 248, int(208 + self._hover * 30)))
         else:
@@ -1731,22 +1985,25 @@ class AppCard(QWidget):
         p.fillRect(rect, bg_grad)
 
         # 2. Subtle ambient color aura behind icon
-        glow = QRadialGradient(
-            QPointF(self.width() * 0.5 + self._tilt_y * 1.4, self.height() * 0.36 - self._tilt_x * 1.4),
-            self.width() * (0.65 + self._hover * 0.14),
-        )
-        glow_alpha = int((34 if self._light_mode else 44) + self._hover * (42 if self._light_mode else 58))
-        glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), glow_alpha))
-        glow.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
-        p.fillRect(rect, glow)
+        if cfg.enable_ambient_glow:
+            glow = QRadialGradient(
+                QPointF(self.width() * 0.5 + self._tilt_y * 1.4 * tilt_s, self.height() * 0.36 - self._tilt_x * 1.4 * tilt_s),
+                self.width() * (0.65 + self._hover * 0.14),
+            )
+            glow_mult = cfg.ambient_glow_intensity / 100.0
+            glow_alpha = min(255, int(((34 if pal.is_light else 44) + self._hover * (42 if pal.is_light else 58)) * glow_mult))
+            glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), glow_alpha))
+            glow.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
+            p.fillRect(rect, glow)
 
         # 3. Cover or Icon artwork (with subtle 3D parallax)
         art_rect = QRectF(rect.left(), rect.top(), rect.width(), rect.height() - 56)
-        px_shift = self._tilt_y * 0.45
-        py_shift = -self._tilt_x * 0.45
+        px_shift = self._tilt_y * 0.45 * tilt_s
+        py_shift = -self._tilt_x * 0.45 * tilt_s
 
-        if self._cover_pixmap is not None:
-            scaled = self._cover_pixmap.scaled(
+        if self._cover_pixmap is not None and cfg.show_cover_art:
+            proc_c = process_cover_pixmap(self._cover_pixmap, self.item.cover_path or self.item.id, cfg, accent.name())
+            scaled = proc_c.scaled(
                 int(art_rect.width()),
                 int(art_rect.height()),
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -1761,11 +2018,9 @@ class AppCard(QWidget):
             fade.setColorAt(1.0, QColor(14, 18, 30, 170))
             p.fillRect(art_rect, fade)
         elif self._icon_pixmap is not None:
-            # Apple Music / Glass Cover auto-style: precomputed blurred icon backdrop + levitating crisp icon
-            if self._blurred_backdrop is not None:
+            if cfg.show_blurred_backdrop and self._blurred_backdrop is not None:
                 p.save()
                 p.setClipRect(art_rect, Qt.ClipOperation.IntersectClip)
-                # Slight zoom + parallax shift for depth
                 pad = 6.0
                 bg_target = QRectF(
                     art_rect.left() - pad - px_shift * 0.4,
@@ -1774,9 +2029,7 @@ class AppCard(QWidget):
                     art_rect.height() + pad * 2.0,
                 )
                 p.drawPixmap(bg_target.toRect(), self._blurred_backdrop)
-
-                # Smooth theme-matched glass wash & vignette
-                if self._light_mode:
+                if pal.is_light:
                     wash = QLinearGradient(0, art_rect.top(), 0, art_rect.bottom())
                     wash.setColorAt(0.0, QColor(255, 255, 255, int(138 - self._hover * 18)))
                     wash.setColorAt(0.7, QColor(246, 249, 253, int(122 - self._hover * 16)))
@@ -1788,91 +2041,32 @@ class AppCard(QWidget):
                     wash.setColorAt(0.65, QColor(12, 16, 28, int(108 - self._hover * 14)))
                     wash.setColorAt(1.0, QColor(12, 16, 28, 175))
                     p.fillRect(art_rect, wash)
-
-                    vig = QRadialGradient(art_rect.center(), art_rect.width() * 0.72)
-                    vig.setColorAt(0.0, QColor(0, 0, 0, 0))
-                    vig.setColorAt(1.0, QColor(8, 10, 18, 95))
-                    p.fillRect(art_rect, vig)
                 p.restore()
 
-            # Soft drop shadow under levitating icon (shifts gently with 3D tilt)
-            icon_sz = 92.0 + self._hover * 5.0
+            icon_sz = max(44.0, min(min(art_rect.width() - 24.0, art_rect.height() - 18.0), (92.0 + self._hover * 5.0) * (cfg.icon_scale / 100.0)))
             icx = self.width() * 0.5 + px_shift * 1.15
-            icy = art_rect.top() + art_rect.height() * 0.5 + 1.0 - self._hover * 3.0 + py_shift * 1.15
+            icy = art_rect.top() + art_rect.height() * 0.5 + 1.0 - self._hover * 3.0 * lift_s + py_shift * 1.15
             icon_rect = QRectF(icx - icon_sz * 0.5, icy - icon_sz * 0.5, icon_sz, icon_sz)
-
-            shadow_center = QPointF(icx - px_shift * 0.5, icy + 8.0 + self._hover * 3.0 - py_shift * 0.4)
-            shadow_r = icon_sz * (0.64 + self._hover * 0.04)
-            shadow_grad = QRadialGradient(shadow_center, shadow_r)
-            shadow_a = 88 if self._light_mode else 148
-            shadow_grad.setColorAt(0.0, QColor(6, 10, 20, shadow_a))
-            shadow_grad.setColorAt(0.58, QColor(6, 10, 20, int(shadow_a * 0.48)))
-            shadow_grad.setColorAt(1.0, QColor(6, 10, 20, 0))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(shadow_grad)
-            p.drawEllipse(shadow_center, shadow_r, shadow_r * 0.86)
-
-            # Crisp levitating icon with rounded corners + subtle specular rim
-            p.save()
-            icon_clip = QPainterPath()
-            icon_clip.addRoundedRect(icon_rect, 20.0, 20.0)
-            p.setClipPath(icon_clip, Qt.ClipOperation.IntersectClip)
-            p.drawPixmap(icon_rect.toRect(), self._icon_pixmap)
-            p.restore()
-
-            rim_col = (
-                QColor(255, 255, 255, int(145 + self._hover * 55))
-                if self._light_mode
-                else QColor(255, 255, 255, int(72 + self._hover * 55))
-            )
-            p.setPen(QPen(rim_col, 1.1))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(icon_rect, 20.0, 20.0)
+            self._draw_shaped_icon(p, icon_rect, cfg, pal, accent.name(), self._hover)
         else:
-            plate_size = 114 + self._hover * 5.0
+            plate_size = max(56.0, min(art_rect.height() - 18.0, (114.0 + self._hover * 5.0) * (cfg.icon_scale / 100.0)))
             plate_rect = QRectF(
                 (self.width() - plate_size) / 2 + px_shift,
                 art_rect.top() + (art_rect.height() - plate_size) / 2 + 2 - self._hover * 2.0 + py_shift,
                 plate_size,
                 plate_size,
             )
-            plate_border_col = (
-                QColor(15, 23, 42, int(26 + self._hover * 34))
-                if self._light_mode
-                else QColor(255, 255, 255, int(48 + self._hover * 48))
-            )
-            plate_fill_col = (
-                QColor(255, 255, 255, int(135 + self._hover * 55))
-                if self._light_mode
-                else QColor(255, 255, 255, int(22 + self._hover * 18))
-            )
-            p.setPen(QPen(plate_border_col, 1.1))
-            p.setBrush(plate_fill_col)
-            p.drawRoundedRect(plate_rect, 26, 26)
+            self._draw_shaped_icon(p, plate_rect, cfg, pal, accent.name(), self._hover)
 
-            p.setPen(QColor(15, 23, 42, 225) if self._light_mode else QColor(255, 255, 255, 235))
-            font = QFont("Segoe UI Variable", 32, QFont.Weight.DemiBold)
-            p.setFont(font)
-            letter = (self.item.name[:1] or "?").upper()
-            p.drawText(plate_rect, Qt.AlignmentFlag.AlignCenter, letter)
-
-        # 4. Dynamic cursor-tracking specular glare / sheen (Apple TV style)
-        if self._hover > 0.01:
+        # 4. Dynamic cursor-tracking specular glare / sheen
+        if cfg.enable_card_glare and self._hover > 0.01:
             sheen = QRadialGradient(QPointF(self._glare_x, self._glare_y), self.width() * 0.78)
-            if self._light_mode:
-                sheen.setColorAt(0.0, QColor(255, 255, 255, int(105 * self._hover)))
-                sheen.setColorAt(
-                    0.45,
-                    QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), int(22 * self._hover)),
-                )
-                sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-            else:
-                sheen.setColorAt(0.0, QColor(255, 255, 255, int(68 * self._hover)))
-                sheen.setColorAt(
-                    0.42,
-                    QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), int(26 * self._hover)),
-                )
-                sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            sheen.setColorAt(0.0, QColor(255, 255, 255, int((105 if pal.is_light else 68) * self._hover)))
+            sheen.setColorAt(
+                0.44,
+                QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), int(24 * self._hover)),
+            )
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
             p.fillRect(rect, sheen)
 
         # 4b. Launch confirmation ripple / glow pulse wave
@@ -1882,7 +2076,6 @@ class AppCard(QWidget):
             fade_out = 1.0 - rt
             max_r = math.hypot(self.width(), self.height()) * 0.95
             cur_r = 14.0 + eased * max_r
-
             rip_grad = QRadialGradient(self._ripple_origin, cur_r)
             rip_grad.setColorAt(0.0, QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), 0))
             rip_grad.setColorAt(
@@ -1899,7 +2092,7 @@ class AppCard(QWidget):
             p.fillRect(rect, rip_grad)
 
         # 5. Hover Play glass pill
-        if self._hover > 0.02:
+        if cfg.card_show_play_button and self._hover > 0.02:
             p.save()
             p.setOpacity(self._hover * self._appear)
             play_r = 14 + self._hover * 4.0
@@ -1907,7 +2100,6 @@ class AppCard(QWidget):
             p.setPen(QPen(QColor(255, 255, 255, 180), 1.2))
             p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 225))
             p.drawEllipse(play_center, play_r, play_r)
-
             tri = QPainterPath()
             tri.moveTo(play_center.x() - 4, play_center.y() - 6.5)
             tri.lineTo(play_center.x() + 7, play_center.y())
@@ -1918,8 +2110,8 @@ class AppCard(QWidget):
             p.drawPath(tri)
             p.restore()
 
-        # 6. Favorite star glass bubble (smooth scale + gentle rotation on hover)
-        if self.item.favorite or self._hover > 0.05 or self._fav_hover_anim > 0.01:
+        # 6. Favorite star glass bubble
+        if cfg.card_show_favorite_star and (self.item.favorite or self._hover > 0.05 or self._fav_hover_anim > 0.01):
             p.save()
             p.setOpacity((1.0 if self.item.favorite else max(self._hover, self._fav_hover_anim)) * self._appear)
             fc = self._fav_rect.center()
@@ -1929,38 +2121,30 @@ class AppCard(QWidget):
             p.scale(fav_scale, fav_scale)
             p.rotate(fav_rot)
             p.translate(-fc)
-
             if self._fav_hover_anim > 0.01:
                 fav_bg = QColor(250, 204, 21, int(45 + self._fav_hover_anim * 65))
                 fav_bd = QColor(253, 224, 71, int(115 + self._fav_hover_anim * 110))
             else:
-                fav_bg = QColor(15, 23, 42, 24) if self._light_mode else QColor(255, 255, 255, 38)
-                fav_bd = QColor(15, 23, 42, 55) if self._light_mode else QColor(255, 255, 255, 105)
+                fav_bg = QColor(15, 23, 42, 24) if pal.is_light else QColor(255, 255, 255, 38)
+                fav_bd = QColor(15, 23, 42, 55) if pal.is_light else QColor(255, 255, 255, 105)
             p.setPen(QPen(fav_bd, 1.0))
             p.setBrush(fav_bg)
             p.drawEllipse(self._fav_rect)
-
-            if self.item.favorite:
-                star_color = QColor("#eab308") if self._light_mode else QColor("#fde047")
-            else:
-                star_color = QColor(15, 23, 42, 210) if self._light_mode else QColor(255, 255, 255, 230)
+            star_color = (QColor("#eab308") if pal.is_light else QColor("#fde047")) if self.item.favorite else (QColor(15, 23, 42, 210) if pal.is_light else QColor(255, 255, 255, 230))
             p.setPen(star_color)
             p.setFont(QFont("Segoe UI Symbol", 12))
             p.drawText(self._fav_rect, Qt.AlignmentFlag.AlignCenter, "★" if self.item.favorite else "☆")
             p.restore()
 
-        # 6b. Running process green indicator badge with soft breathing dot pulse
-        if self._is_running:
+        # 6b. Running process green indicator badge
+        if self._is_running and cfg.card_show_running_badge:
             p.save()
             badge_rect = QRectF(rect.left() + 10, rect.top() + 10, 82, 22)
             p.setPen(QPen(QColor(74, 222, 128, 135), 1.0))
             p.setBrush(QColor(15, 23, 20, 198))
             p.drawRoundedRect(badge_rect, 11, 11)
-
             dot_center = QPointF(badge_rect.left() + 11, badge_rect.center().y())
-            pulse = 0.5 + 0.5 * math.sin(self._pulse_phase)  # 0..1 smooth breath
-
-            # Soft pulsing outer halo
+            pulse = 0.5 + 0.5 * math.sin(self._pulse_phase)
             halo_r = 4.2 + pulse * 3.8
             halo_grad = QRadialGradient(dot_center, halo_r)
             halo_grad.setColorAt(0.0, QColor(74, 222, 128, int(150 * (1.0 - pulse * 0.45))))
@@ -1968,14 +2152,10 @@ class AppCard(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(halo_grad)
             p.drawEllipse(dot_center, halo_r, halo_r)
-
-            # Solid core dot
-            core_r = 3.2 + pulse * 0.65
             p.setBrush(QColor(74, 222, 128, 255))
-            p.drawEllipse(dot_center, core_r, core_r)
-
+            p.drawEllipse(dot_center, 3.2 + pulse * 0.65, 3.2 + pulse * 0.65)
             p.setPen(QColor(220, 252, 231, 245))
-            p.setFont(QFont("Segoe UI Variable", 8, QFont.Weight.DemiBold))
+            p.setFont(make_ui_font(8.0, demibold=True, mono=cfg.mono_meta, custom=cfg))
             p.drawText(
                 QRectF(badge_rect.left() + 19, badge_rect.top(), badge_rect.width() - 22, badge_rect.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -1984,138 +2164,89 @@ class AppCard(QWidget):
             p.restore()
 
         # 7. Glass divider line
-        p.setPen(QPen(QColor(15, 23, 42, 26) if self._light_mode else QColor(255, 255, 255, 28), 1.0))
+        p.setPen(QPen(parse_qcolor(pal.divider), 1.0))
         p.drawLine(QPointF(rect.left() + 12, art_rect.bottom()), QPointF(rect.right() - 12, art_rect.bottom()))
 
         # 8. Bottom text area
         text_y = art_rect.bottom() + 8
         text_right_pad = 54 if self._is_running else 24
-        name_font = QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold)
-        p.setFont(name_font)
-        p.setPen(QColor(15, 23, 42, 245) if self._light_mode else QColor(255, 255, 255, 248))
-        fm = QFontMetrics(name_font)
-        elided_name = fm.elidedText(self.item.name, Qt.TextElideMode.ElideRight, int(rect.width() - text_right_pad))
-        p.drawText(
-            QRectF(rect.left() + 12, text_y, rect.width() - text_right_pad, 22),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            elided_name,
-        )
+        if cfg.card_show_title:
+            name_font = make_ui_font(10.5, demibold=True, custom=cfg)
+            p.setFont(name_font)
+            p.setPen(parse_qcolor(pal.text_primary))
+            fm = QFontMetrics(name_font)
+            elided_name = fm.elidedText(self._display_title(cfg), Qt.TextElideMode.ElideRight, int(rect.width() - text_right_pad))
+            p.drawText(
+                QRectF(rect.left() + 12, text_y, rect.width() - text_right_pad, 22),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                elided_name,
+            )
 
-        sub_font = QFont("Segoe UI Variable", 8)
-        p.setFont(sub_font)
-        p.setPen(QColor(71, 85, 105, 215) if self._light_mode else QColor(226, 232, 240, 195))
-        if self.item.category == "games":
-            cat_label = tr("card.cat_game")
-        elif self.item.category == "files":
-            p_item = Path(self.item.path) if "://" not in self.item.path else None
-            if p_item and p_item.is_dir():
-                cat_label = tr("card.cat_folder")
-            elif p_item and p_item.suffix:
-                cat_label = tr("card.cat_file_ext", ext=p_item.suffix.upper())
-            else:
-                cat_label = tr("card.cat_file")
-        else:
-            cat_label = tr("card.cat_app")
-        sub_rect = QRectF(rect.left() + 12, text_y + 22, rect.width() - text_right_pad, 18)
-        sub_fm = QFontMetrics(sub_font)
-        cat_w = float(sub_fm.horizontalAdvance(cat_label))
-        p.drawText(
-            sub_rect,
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            cat_label,
-        )
+        if cfg.card_show_subtitle:
+            sub_font = make_ui_font(8.8, mono=cfg.mono_meta, custom=cfg)
+            p.setFont(sub_font)
+            p.setPen(parse_qcolor(pal.text_muted))
+            cat_label = self._category_short_label()
+            sub_rect = QRectF(rect.left() + 12, text_y + 22, rect.width() - text_right_pad, 18)
+            cat_w = float(QFontMetrics(sub_font).horizontalAdvance(cat_label))
+            p.drawText(sub_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, cat_label)
 
-        # Mechanical drum-roll launch counter (clipped to subtitle line rect)
-        counter_rect = QRectF(sub_rect.left() + cat_w, sub_rect.top(), max(0.0, sub_rect.width() - cat_w), sub_rect.height())
-        if counter_rect.width() > 6.0:
-            if self._count_flip < 1.0:
-                t_flip = 1.0 - (1.0 - self._count_flip) ** 3
-                base_op = p.opacity()
-                p.save()
-                p.setClipRect(counter_rect, Qt.ClipOperation.IntersectClip)
-                if self._prev_count > 0:
-                    p.setOpacity(base_op * (1.0 - t_flip))
-                    old_r = counter_rect.translated(0.0, -t_flip * 15.0)
+            if cfg.card_show_launch_count:
+                counter_rect = QRectF(sub_rect.left() + cat_w, sub_rect.top(), max(0.0, sub_rect.width() - cat_w), sub_rect.height())
+                if counter_rect.width() > 6.0 and self._display_count > 0:
                     p.drawText(
-                        old_r,
-                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                        f"  •  {self._prev_count}×",
-                    )
-                if self._display_count > 0:
-                    p.setOpacity(base_op * t_flip)
-                    new_r = counter_rect.translated(0.0, (1.0 - t_flip) * 15.0)
-                    p.drawText(
-                        new_r,
+                        counter_rect,
                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                         f"  •  {self._display_count}×",
                     )
-                p.restore()
-            elif self._display_count > 0:
-                p.drawText(
-                    counter_rect,
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    f"  •  {self._display_count}×",
-                )
 
-        # 8b. One-click close (✕) button with smooth scale + 90° rotation on hover
+        # 8b. One-click close (✕) button
         if self._is_running:
             p.save()
             ch = self._close_hover_anim
             cc = self._close_rect.center()
             c_scale = 1.0 + ch * 0.18
-            c_rot = ch * 90.0
             p.translate(cc)
             p.scale(c_scale, c_scale)
-            p.rotate(c_rot)
+            p.rotate(ch * 90.0)
             p.translate(-cc)
-
             close_alpha = int(175 + self._hover * 50 + ch * 30)
             bg_alpha = int(35 + self._hover * 42 + ch * 165)
-            bg_color = QColor(220, 38, 38, min(255, bg_alpha))
-            border_color = QColor(
-                int(248 + ch * 4),
-                int(113 + ch * 52),
-                int(113 + ch * 52),
-                min(255, int(115 + self._hover * 75 + ch * 65)),
-            )
-            p.setPen(QPen(border_color, 1.15))
-            p.setBrush(bg_color)
+            p.setPen(QPen(QColor(int(248 + ch * 4), int(113 + ch * 52), int(113 + ch * 52), min(255, int(115 + self._hover * 75 + ch * 65))), 1.15))
+            p.setBrush(QColor(220, 38, 38, min(255, bg_alpha)))
             p.drawEllipse(self._close_rect)
             p.setPen(QColor(255, 255, 255, min(255, close_alpha)))
-            p.setFont(QFont("Segoe UI Variable", 9, QFont.Weight.Bold))
+            p.setFont(make_ui_font(9.0, bold=True, custom=cfg))
             p.drawText(self._close_rect, Qt.AlignmentFlag.AlignCenter, "✕")
             p.restore()
 
-        # 9. Base frosted glass border + Spotlight Border + active focus ring
+        # 9. Border + Spotlight Border + active focus ring
         p.setClipping(False)
         p.setBrush(Qt.BrushStyle.NoBrush)
 
         if self._selected:
-            p.setPen(QPen(QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), 238), 2.1))
-            p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
-        elif self._light_mode:
-            p.setPen(QPen(QColor(15, 23, 42, int(34 + self._hover * 44)), 1.15))
-            p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
-        else:
-            p.setPen(QPen(QColor(255, 255, 255, int(42 + self._hover * 52)), 1.15))
-            p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+            p.setPen(QPen(QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), 238), max(2.1, pal.border_width + 0.6)))
+            p.drawRoundedRect(rect, card_r, card_r)
+        elif pal.border_width > 0.05 and pal.border_opacity > 0.01:
+            bd = parse_qcolor(pal.border_hover if self._hover > 0.25 else pal.border)
+            bd.setAlpha(int(round(bd.alpha() * pal.border_opacity)))
+            p.setPen(QPen(bd, pal.border_width))
+            p.drawRoundedRect(rect, card_r, card_r)
 
-        # Spotlight Border overlay (Linear / Fluent Reveal style, reacts to cursor proximity even on neighbor cards!)
-        if self._spot_strength > 0.01 and self._spot_pos is not None:
+        if cfg.enable_spotlight_border and self._spot_strength > 0.01 and self._spot_pos is not None:
             spot_grad = QRadialGradient(self._spot_pos, self.SPOTLIGHT_RADIUS * 0.72)
-            peak_a = int((210 if self._light_mode else 235) * self._spot_strength)
-            mid_a = int((110 if self._light_mode else 135) * self._spot_strength)
+            peak_a = int((210 if pal.is_light else 235) * self._spot_strength)
+            mid_a = int((110 if pal.is_light else 135) * self._spot_strength)
             spot_grad.setColorAt(0.0, QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), peak_a))
             spot_grad.setColorAt(0.45, QColor(theme_swatch2.red(), theme_swatch2.green(), theme_swatch2.blue(), mid_a))
             spot_grad.setColorAt(1.0, QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), 0))
             p.setPen(QPen(QBrush(spot_grad), 1.75))
-            p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+            p.drawRoundedRect(rect, card_r, card_r)
 
-        # Brief rim flash during launch ripple
         if self._ripple_active:
             flash_a = int(220 * (1.0 - self._ripple_t))
             p.setPen(QPen(QColor(theme_accent.red(), theme_accent.green(), theme_accent.blue(), flash_a), 2.0))
-            p.drawRoundedRect(rect, self.RADIUS, self.RADIUS)
+            p.drawRoundedRect(rect, card_r, card_r)
 
 
 class AddEditDialog(QDialog):
@@ -2131,7 +2262,7 @@ class AddEditDialog(QDialog):
         super().__init__(parent)
         self.item = item
         self._theme: ThemeSpec = theme or get_theme("violet")
-        self._ui_style: str = ui_style
+        self._ui_style: str = get_base_style_id(ui_style)
         pal = resolve_style_palette(self._ui_style, self._theme)
         self.setWindowTitle(tr("add_dlg.title_edit") if item else tr("add_dlg.title_new"))
         self.setFixedWidth(440)
@@ -2214,7 +2345,7 @@ class AddEditDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         btn_save = GlassButton(
             tr("add_dlg.save") if item else tr("add_dlg.add"),
-            accent=QColor(pal.accent),
+            accent=parse_qcolor(pal.accent),
             radius=12,
             font_size=10,
             bold=True,
@@ -2372,16 +2503,14 @@ class GlassCheckBox(QCheckBox):
     def __init__(self, text: str, theme: ThemeSpec, parent=None, ui_style: str = "glass"):
         super().__init__(text, parent)
         self._theme = theme
-        self._ui_style = ui_style
+        self._ui_style = get_base_style_id(ui_style)
         self._hovered = False
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        font = QFont("Segoe UI Variable")
-        font.setPixelSize(12)
-        self.setFont(font)
+        self.setFont(make_ui_font(9.5))
         self.setMinimumHeight(24)
 
     def set_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.update()
 
     def sizeHint(self) -> QSize:
@@ -2403,79 +2532,12 @@ class GlassCheckBox(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        if self._ui_style == "obsidian":
-            pal = resolve_style_palette("obsidian", self._theme)
-            p.setPen(QPen(QColor(pal.divider), 1.0))
-            p.drawLine(QPointF(2.0, self.height() - 1.5), QPointF(self.width() - 2.0, self.height() - 1.5))
-
-            for key, rect in self._tab_rects.items():
-                hv = self._hover_vals.get(key, 0.0)
-                if hv > 0.01 and key != self._active_key:
-                    p.setPen(Qt.PenStyle.NoPen)
-                    wash = QColor(15, 23, 42, int(14 * hv)) if pal.is_light else QColor(255, 255, 255, int(18 * hv))
-                    p.setBrush(wash)
-                    p.drawRoundedRect(rect.adjusted(1.0, 1.0, -1.0, -2.0), 5.0, 5.0)
-
-            if self._pill_w > 1.0:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(pal.accent))
-                p.drawRect(QRectF(self._pill_x + 6.0, self.height() - 2.5, max(8.0, self._pill_w - 12.0), 2.0))
-
-            for key, label in self._tabs:
-                rect = self._tab_rects[key]
-                is_act = key == self._active_key
-                hv = self._hover_vals.get(key, 0.0)
-                p.setFont(self._active_font if is_act else self._font)
-                if is_act:
-                    col = QColor(pal.text_primary)
-                else:
-                    col = QColor(pal.text_muted)
-                    col.setAlpha(int(175 + hv * 70))
-                p.setPen(col)
-                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
-            return
-
-        if self._ui_style == "tactile":
-            pal = resolve_style_palette("tactile", self._theme)
-            outer = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
-            p.setPen(QPen(QColor(pal.border), 1.5))
-            p.setBrush(QColor(pal.recessed_bg))
-            p.drawRoundedRect(outer, 8.0, 8.0)
-
-            for key, rect in self._tab_rects.items():
-                hv = self._hover_vals.get(key, 0.0)
-                if hv > 0.01 and key != self._active_key:
-                    p.setPen(Qt.PenStyle.NoPen)
-                    wash = QColor(255, 255, 255, int(125 * hv)) if pal.is_light else QColor(255, 255, 255, int(24 * hv))
-                    p.setBrush(wash)
-                    p.drawRoundedRect(rect, 5.5, 5.5)
-
-            key_bg = QColor("#18181b") if pal.is_light else QColor(pal.surface_hover)
-            key_fg = QColor("#faf8f3") if pal.is_light else QColor(pal.text_primary)
-            if self._pill_w > 1.0:
-                pill_rect = QRectF(self._pill_x, 4.0, self._pill_w, self.height() - 8.0)
-                p.setPen(QPen(QColor(pal.border), 1.0))
-                p.setBrush(key_bg)
-                p.drawRoundedRect(pill_rect, 5.5, 5.5)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(pal.accent))
-                p.drawEllipse(QPointF(pill_rect.left() + 8.0, pill_rect.center().y()), 2.4, 2.4)
-
-            for key, label in self._tabs:
-                rect = self._tab_rects[key]
-                is_act = key == self._active_key
-                p.setFont(self._active_font if is_act else self._font)
-                p.setPen(key_fg if is_act else QColor(pal.text_muted))
-                tx = rect.adjusted(6.0, 0.0, 0.0, 0.0) if is_act else rect
-                p.drawText(tx, Qt.AlignmentFlag.AlignCenter, label)
-            return
-
         t = self._theme
         pal = resolve_style_palette(self._ui_style, t)
         bx = 1.0
         by = (self.height() - self.BOX_SIZE) / 2.0
         box_rect = QRectF(bx, by, self.BOX_SIZE, self.BOX_SIZE)
-        box_r = 3.5 if self._ui_style == "obsidian" else (4.0 if self._ui_style == "tactile" else 5.5)
+        box_r = min(5.5, float(pal.ctrl_radius) * 0.45) if self._ui_style != "glass" else 5.5
 
         if self.isChecked():
             if self._ui_style == "glass":
@@ -2491,9 +2553,9 @@ class GlassCheckBox(QCheckBox):
                 lum = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue()
                 check_color = QColor(12, 14, 20, 245) if lum > 155 else QColor(255, 255, 255, 248)
             else:
-                fill = QColor(pal.accent)
-                border = QColor(pal.border) if self._ui_style == "tactile" else QColor(pal.accent)
-                check_color = QColor(pal.text_on_accent)
+                fill = parse_qcolor(pal.accent)
+                border = parse_qcolor(pal.border) if self._ui_style == "tactile" else parse_qcolor(pal.accent)
+                check_color = parse_qcolor(pal.text_on_accent)
 
             if self._hovered:
                 fill = fill.lighter(108)
@@ -2512,8 +2574,8 @@ class GlassCheckBox(QCheckBox):
             p.drawPath(path)
         else:
             if self._ui_style != "glass":
-                bg = QColor(pal.input_focus_bg if self._hovered else pal.input_bg)
-                border = QColor(pal.accent if self._hovered else pal.border)
+                bg = parse_qcolor(pal.input_focus_bg if self._hovered else pal.input_bg)
+                border = parse_qcolor(pal.accent if self._hovered else pal.border)
             elif t.is_light:
                 bg = QColor(15, 23, 42, 24 if self._hovered else 14)
                 border = QColor(15, 23, 42, 150 if self._hovered else 92)
@@ -2526,7 +2588,7 @@ class GlassCheckBox(QCheckBox):
             p.drawRoundedRect(box_rect, box_r, box_r)
 
         p.setFont(self.font())
-        p.setPen(QColor(pal.text_primary))
+        p.setPen(parse_qcolor(pal.text_primary))
         text_x = bx + self.BOX_SIZE + self.SPACING
         p.drawText(
             QRectF(text_x, 0, self.width() - text_x, self.height()),
@@ -2732,8 +2794,9 @@ class LanguageComboBox(QComboBox):
             return False
 
     def set_ui_style(self, style_id: str) -> None:
-        if self._ui_style != style_id:
-            self._ui_style = style_id
+        base_sid = get_base_style_id(style_id)
+        if self._ui_style != base_sid:
+            self._ui_style = base_sid
             self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -2816,7 +2879,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self._settings = settings
         self._theme: ThemeSpec = theme or get_theme(settings.theme)
-        self._ui_style: str = ui_style or settings.ui_style
+        self._raw_style_id: str = ui_style or settings.ui_style
+        self._ui_style: str = get_base_style_id(self._raw_style_id)
         self.setWindowTitle(tr("settings.title"))
         self.setFixedWidth(490)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -2898,10 +2962,10 @@ class SettingsDialog(QDialog):
         style_row = QHBoxLayout()
         style_row.addWidget(QLabel(tr("settings.launcher_style")))
         style_row.addStretch()
-        self._style_name_lbl = QLabel(tr(f"style.{self._ui_style}.name"))
+        self._style_name_lbl = QLabel(get_style_display_name(self._raw_style_id))
         self._style_name_lbl.setObjectName("styleValueBadge")
         style_row.addWidget(self._style_name_lbl)
-        self.btn_choose_style = GlassButton(tr("settings.choose_style"), radius=10, font_size=9, bold=True, pad_x=12, pad_y=5)
+        self.btn_choose_style = GlassButton(tr("settings.customize_studio"), radius=10, font_size=9, bold=True, pad_x=12, pad_y=5)
         self.btn_choose_style.set_ui_style(self._ui_style)
         self.btn_choose_style.clicked.connect(self._request_style_picker)
         style_row.addWidget(self.btn_choose_style)
@@ -3192,6 +3256,8 @@ class SettingsDialog(QDialog):
             pass
 
     def get_values(self) -> tuple[AuraSettings, bool]:
+        cust = dict(self._settings.customization or {})
+        cust["window_opacity"] = self.opacity_slider.value()
         kwargs = dict(
             ui_language=self.ui_lang_combo.currentData() or "en",
             default_tab=self.tab_combo.currentData(),
@@ -3209,6 +3275,9 @@ class SettingsDialog(QDialog):
             hotkey_translate=self.hk_translate_btn.hotkey(),
             hotkey_live_translate=self.hk_live_btn.hotkey(),
             hotkey_clipboard=self.hk_clipboard_btn.hotkey(),
+            customization=cust,
+            custom_styles=list(self._settings.custom_styles or []),
+            custom_themes=list(self._settings.custom_themes or []),
         )
         new_settings = AuraSettings(**kwargs)
         return new_settings, self.autostart_cb.isChecked()
@@ -3273,17 +3342,17 @@ class _ThemeRowButton(QPushButton):
         p.drawEllipse(swatch_rect)
 
         # Theme name
-        p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold if self._active else QFont.Weight.Normal))
+        p.setFont(make_ui_font(10, demibold=self._active))
         p.setPen(QColor(15, 23, 42, 240) if self._light_panel else QColor(248, 250, 252, 240))
         p.drawText(
             QRectF(34, 0, self.width() - 56, self.height()),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            tr(f"theme.{self.spec.id}"),
+            get_theme_display_name(self.spec.id),
         )
 
         # Active checkmark
         if self._active:
-            p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.Bold))
+            p.setFont(make_ui_font(10, bold=True))
             p.setPen(QColor(self.spec.accent if not self._light_panel else "#4f46e5"))
             p.drawText(
                 QRectF(self.width() - 26, 0, 18, self.height()),
@@ -3293,12 +3362,13 @@ class _ThemeRowButton(QPushButton):
 
 
 class ThemeDropdownPanel(QWidget):
-    """Animated unfolding glass dropdown list of all 10 AURA themes."""
+    """Animated unfolding glass dropdown list of all AURA themes + custom themes."""
 
     theme_selected = pyqtSignal(str)
+    customize_requested = pyqtSignal()
     closed = pyqtSignal()
 
-    PANEL_W = 216
+    PANEL_W = 228
 
     def __init__(self, active_theme_id: str = "violet", parent=None):
         super().__init__(parent)
@@ -3308,27 +3378,41 @@ class ThemeDropdownPanel(QWidget):
         self._ui_style = "glass"
         self._is_open = False
         self._rows: List[_ThemeRowButton] = []
+        self._seps: List[QWidget] = []
 
         self.setFixedWidth(self.PANEL_W)
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(8, 8, 8, 8)
-        self._layout.setSpacing(3)
+        self._layout.setSpacing(4)
 
-        for idx, spec in enumerate(THEMES_LIST):
-            if idx == 3:
-                # Subtle divider separating the 3 standard themes from the 7 extra themes
-                sep = QWidget(self)
-                sep.setFixedHeight(1)
-                sep.setObjectName("themeSep")
-                sep.setStyleSheet("background: rgba(255, 255, 255, 0.14); margin: 3px 6px;")
-                self._sep = sep
-                self._layout.addWidget(sep)
-            row = _ThemeRowButton(spec, active=(spec.id == active_theme_id), parent=self)
-            row.clicked.connect(lambda _c=False, tid=spec.id: self._pick(tid))
-            self._rows.append(row)
-            self._layout.addWidget(row)
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("themeScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setStyleSheet("#themeScroll { background: transparent; border: none; }")
+        self._list_host = QWidget()
+        self._list_host.setObjectName("themeListHost")
+        self._list_host.setStyleSheet("#themeListHost { background: transparent; }")
+        self._list_layout = QVBoxLayout(self._list_host)
+        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setSpacing(3)
+        self._scroll.setWidget(self._list_host)
+        self._layout.addWidget(self._scroll)
 
-        self._full_h = 16 + len(THEMES_LIST) * 35 + 8
+        self._btn_customize = GlassButton(
+            tr("theme.customize_btn"),
+            radius=9,
+            font_size=9,
+            bold=True,
+            pad_x=8,
+            pad_y=6,
+            parent=self,
+        )
+        self._btn_customize.clicked.connect(self._on_customize_clicked)
+        self._layout.addWidget(self._btn_customize)
+
+        self.rebuild_themes()
         self.setFixedHeight(0)
         self.hide()
 
@@ -3348,31 +3432,69 @@ class ThemeDropdownPanel(QWidget):
     def is_open(self) -> bool:
         return self._is_open
 
+    def _on_customize_clicked(self) -> None:
+        self.fold()
+        self.customize_requested.emit()
+
+    def rebuild_themes(self) -> None:
+        while self._list_layout.count():
+            item = self._list_layout.takeAt(0)
+            w = item.widget() if item else None
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._rows.clear()
+        self._seps.clear()
+
+        all_themes = get_all_themes()
+        builtin_count = len(THEMES_LIST)
+        for idx, spec in enumerate(all_themes):
+            if idx == 3 or (idx == builtin_count and len(all_themes) > builtin_count):
+                sep = QWidget(self._list_host)
+                sep.setFixedHeight(1)
+                sep.setStyleSheet("background: rgba(255, 255, 255, 0.14); margin: 3px 6px;")
+                self._seps.append(sep)
+                self._list_layout.addWidget(sep)
+            row = _ThemeRowButton(spec, active=(spec.id == self._active_theme_id), parent=self._list_host)
+            row.clicked.connect(lambda _c=False, tid=spec.id: self._pick(tid))
+            self._rows.append(row)
+            self._list_layout.addWidget(row)
+
+        list_h = min(372, len(all_themes) * 35 + len(self._seps) * 7 + 4)
+        self._scroll.setFixedHeight(list_h)
+        self._full_h = 16 + list_h + 4 + 34
+        self._sync_panel_rows()
+
     def apply_language(self) -> None:
+        self._btn_customize.setText(tr("theme.customize_btn"))
         for row in self._rows:
             row.update()
         self.update()
 
     def set_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self._sync_panel_rows()
 
     def _sync_panel_rows(self) -> None:
         pal = resolve_style_palette(self._ui_style, self._theme)
         eff_light = pal.is_light
-        if hasattr(self, "_sep"):
-            self._sep.setStyleSheet(
-                f"background: {pal.divider}; margin: 3px 6px;"
-                if self._ui_style != "glass"
-                else (
-                    "background: rgba(15, 23, 42, 0.14); margin: 3px 6px;"
-                    if eff_light
-                    else "background: rgba(255, 255, 255, 0.14); margin: 3px 6px;"
-                )
+        sep_css = (
+            f"background: {pal.divider}; margin: 3px 6px;"
+            if self._ui_style != "glass"
+            else (
+                "background: rgba(15, 23, 42, 0.14); margin: 3px 6px;"
+                if eff_light
+                else "background: rgba(255, 255, 255, 0.14); margin: 3px 6px;"
             )
+        )
+        for sep in self._seps:
+            sep.setStyleSheet(sep_css)
         for row in self._rows:
             row.set_active(row.spec.id == self._active_theme_id)
             row.set_light_panel(eff_light)
+        self._btn_customize.apply_theme(self._theme)
+        self._btn_customize.set_ui_style(self._ui_style)
+        self._btn_customize.set_light_mode(eff_light)
         self.update()
 
     def set_theme_state(self, active_theme_id: str) -> None:
@@ -3438,13 +3560,13 @@ class ThemeDropdownPanel(QWidget):
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", self._theme)
-            p.setPen(QPen(QColor(pal.border), 1.0))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
             p.drawRoundedRect(rect, 7, 7)
         elif self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", self._theme)
-            p.setPen(QPen(QColor(pal.border), 1.5))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.5))
+            p.setBrush(parse_qcolor(pal.surface_bg))
             p.drawRoundedRect(rect, 10, 10)
         elif self._light_panel:
             p.setPen(QPen(QColor(15, 23, 42, 46), 1.2))
@@ -3476,7 +3598,7 @@ class DropOverlayWidget(QWidget):
             self.update()
 
     def set_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         if self.isVisible():
             self.update()
 
@@ -3529,10 +3651,10 @@ class DropOverlayWidget(QWidget):
         # Frosted backdrop tint
         if self._ui_style in ("obsidian", "tactile"):
             pal = resolve_style_palette(self._ui_style, t)
-            bg_c = QColor(pal.window_bg)
+            bg_c = parse_qcolor(pal.window_bg)
             bg_c.setAlpha(int(232 * a))
             p.fillRect(rect, bg_c)
-            accent_c = QColor(pal.accent)
+            accent_c = parse_qcolor(pal.accent)
         elif t.is_light:
             p.fillRect(rect, QColor(240, 245, 255, int(195 * a)))
             accent_c = QColor(t.accent)
@@ -3559,13 +3681,13 @@ class DropOverlayWidget(QWidget):
 
         if self._ui_style in ("obsidian", "tactile"):
             pal = resolve_style_palette(self._ui_style, t)
-            card_bg = QColor(pal.surface_bg)
+            card_bg = parse_qcolor(pal.surface_bg)
             card_bg.setAlpha(int(250 * a))
-            card_border = QColor(pal.accent if self._ui_style == "obsidian" else pal.border)
+            card_border = parse_qcolor(pal.accent if self._ui_style == "obsidian" else pal.border)
             card_border.setAlpha(int((200 if self._ui_style == "obsidian" else 255) * a))
-            title_c = QColor(pal.text_primary)
+            title_c = parse_qcolor(pal.text_primary)
             title_c.setAlpha(int(250 * a))
-            sub_c = QColor(pal.text_muted)
+            sub_c = parse_qcolor(pal.text_muted)
             sub_c.setAlpha(int(235 * a))
         elif t.is_light:
             card_bg = QColor(255, 255, 255, int(238 * a))
@@ -3673,7 +3795,7 @@ class StartupToastWindow(QWidget):
         self.adjustSize()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self._icon_lbl.set_ui_style(style_id)
         self.apply_theme(self._theme)
 
@@ -3731,13 +3853,13 @@ class StartupToastWindow(QWidget):
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", t)
-            p.setPen(QPen(QColor(pal.accent), 1.0))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.accent), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
             p.drawRoundedRect(rect, 6, 6)
         elif self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", t)
-            p.setPen(QPen(QColor(pal.border), 1.8))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.8))
+            p.setBrush(parse_qcolor(pal.surface_bg))
             p.drawRoundedRect(rect, 8, 8)
         else:
             border_q = QColor(t.accent)
@@ -3773,7 +3895,7 @@ class ToastBanner(QLabel):
         self._timer.timeout.connect(self._fade_out)
 
     def set_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -4026,13 +4148,15 @@ class SystemMiniWidget(QWidget):
         self.refresh_status()
 
     def set_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.power_btn.set_ui_style(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         t = theme
+        cfg = get_active_customization()
+        mono_css = get_ui_font_css(cfg, mono=(cfg.mono_meta or self._ui_style == "tactile"))
         pal = resolve_style_palette(self._ui_style, t)
         self.power_btn.apply_theme(t)
         self.power_btn.set_light_mode(pal.is_light)
@@ -4045,14 +4169,14 @@ class SystemMiniWidget(QWidget):
                     border: 1px solid {pal.border};
                     border-radius: 4px;
                     color: {pal.text_primary};
-                    font-family: "Segoe UI Variable", "Segoe UI";
-                    font-size: 11px;
+                    font-family: {mono_css};
+                    font-size: {scale_font_px(11, cfg)}px;
                     font-weight: 600;
                 }}
                 #sysClock {{
                     color: {pal.text_primary};
-                    font-family: "Segoe UI Variable", "Segoe UI";
-                    font-size: 13px;
+                    font-family: {mono_css};
+                    font-size: {scale_font_px(13, cfg)}px;
                     font-weight: 600;
                 }}
                 """
@@ -4065,14 +4189,14 @@ class SystemMiniWidget(QWidget):
                     border: 1px solid {pal.border};
                     border-radius: 4px;
                     color: {pal.text_on_accent};
-                    font-family: "Cascadia Mono", "Consolas", monospace;
-                    font-size: 10px;
+                    font-family: {mono_css};
+                    font-size: {scale_font_px(10, cfg)}px;
                     font-weight: 700;
                 }}
                 #sysClock {{
                     color: {pal.text_primary};
-                    font-family: "Cascadia Mono", "Consolas", monospace;
-                    font-size: 13px;
+                    font-family: {mono_css};
+                    font-size: {scale_font_px(13, cfg)}px;
                     font-weight: 700;
                 }}
                 """
@@ -4085,19 +4209,25 @@ class SystemMiniWidget(QWidget):
                     border: 1px solid {t.input_border};
                     border-radius: 7px;
                     color: {t.text_primary};
-                    font-family: "Segoe UI Variable", "Segoe UI";
-                    font-size: 11px;
+                    font-family: {mono_css};
+                    font-size: {scale_font_px(11, cfg)}px;
                     font-weight: 600;
                 }}
                 #sysClock {{
                     color: {t.text_primary};
-                    font-family: "Segoe UI Variable", "Segoe UI";
-                    font-size: 14px;
+                    font-family: {mono_css};
+                    font-size: {scale_font_px(14, cfg)}px;
                     font-weight: 600;
                 }}
                 """
             )
         self.update()
+
+    def apply_customization(self, cfg: CustomizationConfig) -> None:
+        self.clock_lbl.setVisible(bool(cfg.show_clock))
+        self.layout_lbl.setVisible(bool(cfg.show_kb_layout))
+        self.power_btn.setVisible(bool(cfg.show_power_btn))
+        self.apply_theme(self._theme)
 
     def apply_language(self) -> None:
         self.power_btn.setToolTip(tr("sys.power_tt"))
@@ -4113,13 +4243,13 @@ class SystemMiniWidget(QWidget):
         rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         if self._ui_style == "obsidian":
             pal = resolve_style_palette("obsidian", t)
-            p.setPen(QPen(QColor(pal.border), 1.0))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
             p.drawRoundedRect(rect, 6, 6)
         elif self._ui_style == "tactile":
             pal = resolve_style_palette("tactile", t)
-            p.setPen(QPen(QColor(pal.border), 1.5))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.5))
+            p.setBrush(parse_qcolor(pal.surface_bg))
             p.drawRoundedRect(rect, 8, 8)
         elif t.is_light:
             p.setPen(QPen(QColor(15, 23, 42, 34), 1.0))

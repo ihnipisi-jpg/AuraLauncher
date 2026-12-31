@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -231,6 +231,155 @@ THEMES_LIST: List[ThemeSpec] = [
 
 THEMES: Dict[str, ThemeSpec] = {t.id: t for t in THEMES_LIST}
 
+_CUSTOM_THEMES_LIST: List[ThemeSpec] = []
+_CUSTOM_THEMES: Dict[str, ThemeSpec] = {}
+
+
+def _hex_to_rgb_safe(value: str, fallback: Tuple[int, int, int] = (22, 26, 38)) -> Tuple[int, int, int]:
+    s = (value or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6:
+        return fallback
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return fallback
+
+
+def _rgb_to_hex_safe(rgb: Tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(
+        max(0, min(255, int(round(rgb[0])))),
+        max(0, min(255, int(round(rgb[1])))),
+        max(0, min(255, int(round(rgb[2])))),
+    )
+
+
+def _mix_rgb(c1: Tuple[int, int, int], c2: Tuple[int, int, int], t: float) -> Tuple[int, int, int]:
+    t = max(0.0, min(1.0, float(t)))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+    )
+
+
+def _lum(rgb: Tuple[int, int, int]) -> float:
+    return 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+
+
+def build_custom_theme_spec(data: dict) -> Optional[ThemeSpec]:
+    """Construct a safe, complete ThemeSpec from a user-defined theme dict."""
+    if not isinstance(data, dict):
+        return None
+    tid = str(data.get("id") or "").strip()
+    name = str(data.get("name") or "").strip()
+    if not tid or not name or tid in THEMES:
+        return None
+
+    bg_top_hex = str(data.get("bg_top") or "#161a26")
+    bg_bot_hex = str(data.get("bg_bot") or "#0e111a")
+    acc_hex = str(data.get("accent") or "#818cf8")
+    acc2_hex = str(data.get("accent2") or "#38bdf8")
+
+    bg_top = _hex_to_rgb_safe(bg_top_hex, (22, 26, 38))
+    bg_bot = _hex_to_rgb_safe(bg_bot_hex, (14, 17, 26))
+    acc_rgb = _hex_to_rgb_safe(acc_hex, (129, 140, 248))
+    acc2_rgb = _hex_to_rgb_safe(acc2_hex, (56, 189, 248))
+
+    is_light_raw = data.get("is_light")
+    is_light = bool(is_light_raw) if isinstance(is_light_raw, bool) else (_lum(bg_top) > 150.0)
+
+    txt_raw = str(data.get("text_primary") or "").strip()
+    if txt_raw:
+        text_primary = _rgb_to_hex_safe(_hex_to_rgb_safe(txt_raw, (15, 23, 42) if is_light else (255, 255, 255)))
+    else:
+        text_primary = "#0f172a" if is_light else "#f8fafc"
+
+    text_muted = "rgba(51, 65, 85, 0.88)" if is_light else "rgba(226, 232, 240, 0.86)"
+
+    bd_raw = str(data.get("border_hex") or "").strip()
+    if bd_raw:
+        br, bg_c, bb = _hex_to_rgb_safe(bd_raw, acc_rgb)
+        border_rgba = (br, bg_c, bb, 54 if is_light else 72)
+    else:
+        br, bg_c, bb = (15, 23, 42) if is_light else _mix_rgb((255, 255, 255), acc_rgb, 0.35)
+        border_rgba = (br, bg_c, bb, 48 if is_light else 64)
+
+    tint_alpha = 0x60 if is_light else 0x46
+    acrylic_tint_abgr = (tint_alpha << 24) | (bg_top[2] << 16) | (bg_top[1] << 8) | bg_top[0]
+
+    acc_norm = _rgb_to_hex_safe(acc_rgb)
+    acc2_norm = _rgb_to_hex_safe(acc2_rgb)
+    if is_light:
+        input_bg = "rgba(255, 255, 255, 0.72)"
+        input_focus_bg = "rgba(255, 255, 255, 0.92)"
+        input_border = "rgba(15, 23, 42, 0.18)"
+        input_focus_border = f"rgba({acc_rgb[0]}, {acc_rgb[1]}, {acc_rgb[2]}, 0.70)"
+    else:
+        input_bg = f"rgba({acc_rgb[0]}, {acc_rgb[1]}, {acc_rgb[2]}, 0.12)"
+        input_focus_bg = f"rgba({acc_rgb[0]}, {acc_rgb[1]}, {acc_rgb[2]}, 0.20)"
+        input_border = f"rgba({acc_rgb[0]}, {acc_rgb[1]}, {acc_rgb[2]}, 0.30)"
+        input_focus_border = f"rgba({acc_rgb[0]}, {acc_rgb[1]}, {acc_rgb[2]}, 0.70)"
+
+    return ThemeSpec(
+        id=tid,
+        name=name,
+        swatch=acc_norm,
+        swatch2=acc2_norm,
+        is_light=is_light,
+        bg_top=bg_top,
+        bg_bot=bg_bot,
+        blob1=acc_rgb,
+        blob2=acc2_rgb,
+        accent=acc_norm,
+        border_rgba=border_rgba,
+        text_primary=text_primary,
+        text_muted=text_muted,
+        input_bg=input_bg,
+        input_focus_bg=input_focus_bg,
+        input_border=input_border,
+        input_focus_border=input_focus_border,
+        acrylic_tint_abgr=acrylic_tint_abgr,
+    )
+
+
+def set_custom_themes(items: List[dict]) -> None:
+    global _CUSTOM_THEMES_LIST, _CUSTOM_THEMES
+    new_list: List[ThemeSpec] = []
+    new_map: Dict[str, ThemeSpec] = {}
+    for raw in items or []:
+        spec = build_custom_theme_spec(raw)
+        if spec is not None and spec.id not in new_map:
+            new_list.append(spec)
+            new_map[spec.id] = spec
+    _CUSTOM_THEMES_LIST = new_list
+    _CUSTOM_THEMES = new_map
+
+
+def get_custom_themes() -> List[ThemeSpec]:
+    return list(_CUSTOM_THEMES_LIST)
+
+
+def get_all_themes() -> List[ThemeSpec]:
+    return list(THEMES_LIST) + list(_CUSTOM_THEMES_LIST)
+
+
+def is_custom_theme(theme_id: str) -> bool:
+    return theme_id in _CUSTOM_THEMES
+
 
 def get_theme(theme_id: str) -> ThemeSpec:
-    return THEMES.get(theme_id, THEMES["violet"])
+    if theme_id in THEMES:
+        return THEMES[theme_id]
+    if theme_id in _CUSTOM_THEMES:
+        return _CUSTOM_THEMES[theme_id]
+    return THEMES["violet"]
+
+
+def get_theme_display_name(theme_id: str) -> str:
+    if theme_id in _CUSTOM_THEMES:
+        return _CUSTOM_THEMES[theme_id].name
+    from i18n import tr
+
+    return tr(f"theme.{theme_id}")

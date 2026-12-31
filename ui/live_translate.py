@@ -32,10 +32,11 @@ from PyQt6.QtWidgets import (
 )
 
 from i18n import tr
-from launcher_styles import resolve_style_palette
+from launcher_styles import get_base_style_id, resolve_style_palette
 from ocr_translate import recognize_text_windows_ocr, translate_to_russian
 from process_tracker import focus_window
 from themes import ThemeSpec, get_theme
+from ui.media_fx import parse_qcolor
 from ui.widgets import AuraLogoWidget, CLOCK_144, GlassButton, LanguageComboBox, render_themed_logo_pixmap
 from ui.win_glass import (
     apply_window_backdrop,
@@ -151,7 +152,7 @@ class _LiveRegionSelector(QWidget):
         self.update()
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.update()
 
     def begin(self) -> None:
@@ -256,14 +257,14 @@ class _LiveRegionSelector(QWidget):
             p.setPen(QPen(QColor(*t.border_rgba), 1.2))
             p.setBrush(QColor(*t.bg_top, 238 if t.is_light else 220))
         else:
-            p.setPen(QPen(QColor(pal.border), 1.8 if self._ui_style == "tactile" else 1.0))
-            p.setBrush(QColor(pal.surface_bg))
+            p.setPen(QPen(parse_qcolor(pal.border), 1.8 if self._ui_style == "tactile" else 1.0))
+            p.setBrush(parse_qcolor(pal.surface_bg))
         p.drawRoundedRect(pill_rect, pill_r, pill_r)
 
         logo_pm = render_themed_logo_pixmap(18, t, glow=False, ui_style=self._ui_style)
         p.drawPixmap(int(pill_rect.left() + 14), int(pill_rect.top() + (pill_h - 18) / 2), logo_pm)
 
-        p.setPen(QColor(pal.text_primary))
+        p.setPen(parse_qcolor(pal.text_primary))
         p.setFont(QFont("Segoe UI Variable", 10, QFont.Weight.DemiBold))
         p.drawText(
             pill_rect.adjusted(26, 0, -10, 0),
@@ -290,13 +291,13 @@ class _CrossfadeTextWidget(QWidget):
         self.setSizePolicy(sp)
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
         pal = resolve_style_palette(self._ui_style, theme)
-        self._color = QColor(pal.text_primary)
+        self._color = parse_qcolor(pal.text_primary)
         self.update()
 
     def setText(self, text: str) -> None:
@@ -558,7 +559,7 @@ class LiveTranslateOverlay(QWidget):
         layout.addWidget(self.scroll, 1)
 
     def apply_ui_style(self, style_id: str) -> None:
-        self._ui_style = style_id
+        self._ui_style = get_base_style_id(style_id)
         self.apply_theme(self._theme)
 
     def apply_theme(self, theme: ThemeSpec) -> None:
@@ -935,12 +936,12 @@ class LiveTranslateOverlay(QWidget):
         rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
 
         if self._ui_style == "obsidian":
-            p.setPen(QPen(QColor(pal.accent if self._hovered else pal.border_hover), 1.1))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.accent if self._hovered else pal.border_hover), 1.1))
+            p.setBrush(parse_qcolor(pal.window_bg))
             p.drawRoundedRect(rect, 6, 6)
         elif self._ui_style == "tactile":
-            p.setPen(QPen(QColor(pal.accent if self._hovered else pal.border), 2.0))
-            p.setBrush(QColor(pal.window_bg))
+            p.setPen(QPen(parse_qcolor(pal.accent if self._hovered else pal.border), 2.0))
+            p.setBrush(parse_qcolor(pal.window_bg))
             p.drawRoundedRect(rect, 9, 9)
         else:
             alpha_top = 212 if t.is_light else (196 if self._hovered else 170)

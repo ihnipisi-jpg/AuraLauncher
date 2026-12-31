@@ -40,7 +40,9 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Aura Launcher")
     app.setQuitOnLastWindowClosed(False)
-    app.setFont(QFont("Segoe UI Variable", 10))
+    init_font = QFont("Segoe UI", 10, QFont.Weight.DemiBold)
+    init_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.PreferQuality)
+    app.setFont(init_font)
 
     icon_file = resource_path("assets/aura.ico")
     if icon_file.exists():
